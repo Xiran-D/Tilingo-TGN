@@ -706,9 +706,12 @@ func _replayid_arg() -> String:
 			return a.substr(11).strip_edges()
 	return ""
 
-func _ready():
-	# ★ 2026-10-18 规则内核拆分：_rk 必须在**一切**自检/对局路径之前就绪
-	#   （--rulestest/--xgtest 等自检与 reset_game 都跑在本 _ready 里）。
+## 模块实例（规则/各盘型生成器/联机）。
+## ★ 必须在 `_init()` 就建好：menu.gd 会 `load(game.gd).new()` 造一个**离树实例**只为了调
+##   `generate_board()` 画首页背景 —— 那个实例永远不走 `_ready()`。
+func _ensure_parts() -> void:
+	if _rk != null:
+		return
 	_rk = RulesKernel.new()
 	_rk.host = self
 	_penrose_gen = BoardPenroseGen.new()
@@ -721,6 +724,12 @@ func _ready():
 	_ngrid_gen.host = self
 	_net = OnlineNet.new()
 	_net.host = self
+
+func _init() -> void:
+	_ensure_parts()
+
+func _ready():
+	_ensure_parts()
 	randomize()   # 未播种时 randi() 每次运行序列相同（影响随机兜底着法/AI 加砖）
 	# 模式、棋盘大小、AI 时长由菜单场景写入 GameConfig 单例；直接打开本场景时兜底
 	# 联机自检测试：命令行带 --onlinetest 时强制以房主身份进入联机自环
