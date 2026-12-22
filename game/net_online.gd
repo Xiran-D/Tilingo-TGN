@@ -8,6 +8,7 @@ extends RefCounted
 ## 通道只走 Steam P2P（NetChannel = SteamTransport）；ENet / 自建中继已删除。
 
 enum Stone { EMPTY, BLACK, WHITE }
+enum { LOCAL, VS_AI, ONLINE }
 
 const NET_PICK_RANDOM: int = -2
 const PICK_FLIP_SECONDS: float = 1.0
@@ -507,7 +508,7 @@ func _apply_pass(passer: int = -1) -> void:
 	# ★ 停一手也入悔棋栈：它同样把行棋权交给对方，同样"消耗一次机会"。
 	#   只记落子不记停手 ⇒ 连着两次停手终局后点悔棋，会撤到"停过一手"的那个局面，
 	#   而 passes 已经被终局收尾改过 ⇒ 回滚出来的 passes 与盘面对不上（症状：悔完又立刻终局）。
-	var passes_before := host.passes
+	var passes_before: int = host.passes
 	host.passes += 1
 	var who := "黑方" if who_color == Stone.BLACK else "白方"
 	print("%s停一手（连续 %d 次）" % [who, host.passes])
@@ -1002,7 +1003,7 @@ func _on_wait_invite_pressed() -> void:
 func _refit_wait_overlay() -> void:
 	if host._wait_layer == null or not is_instance_valid(host._wait_layer):
 		return
-	var vs := host.get_viewport_rect().size
+	var vs: Vector2 = host.get_viewport_rect().size
 	if host._wait_dim != null and is_instance_valid(host._wait_dim):
 		host._wait_dim.position = Vector2.ZERO
 		host._wait_dim.size = vs
@@ -2467,5 +2468,3 @@ func _pick_disc_tex() -> Texture2D:
 	t.height = 96
 	host._pick_disc_cache = t
 	return t
-
-

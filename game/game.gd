@@ -23942,7 +23942,7 @@ func _net_board_self_test() -> void:
 	var rs_rows: Array[String] = []
 	var rs_small_range: Array = _size_tier_range(0)
 	for bid2 in [GameConfig.BOARD_PENROSE, GameConfig.BOARD_CUBE,
-			GameConfig.BOARD_SNOWFLAKE]:
+			GameConfig.BOARD_SNOWFLAKE, GameConfig.BOARD_HEPTA]:
 		GameConfig.board_type = bid2
 		GameConfig.board_random_shape = true
 		_sized_tier = 0

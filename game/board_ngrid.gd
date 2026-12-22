@@ -188,7 +188,7 @@ func _generate_snowflake_random() -> void:
 
 	_snow_clear()
 	var n_sq: int = _snow_build(gammas, wc, radius, rot)
-	var dropped := host._prune_to_largest_component()
+	var dropped: int = host._prune_to_largest_component()
 	_center_board_on_origin()          # 随机 γ 会把整盘平移走（见函数注释），星位/判据都以原点为准
 	host._cube_star_tiles = _snow_star_current()
 	print("生成随机雪花棋盘(四格网) 种子=", host._rand_seed, " 目标=", target, " 实际=", host.tiles.size(),
@@ -609,7 +609,7 @@ func _generate_hepta_random() -> void:
 	# 带偏心重估半径，并用闭环把「剔盘沿块之后少掉的那一截」补回来（同固定档）
 	radius = _hepta_build_fitted(gammas, wc, rot, target)
 
-	var dropped := host._prune_to_largest_component()
+	var dropped: int = host._prune_to_largest_component()
 	_center_board_on_origin()          # 随机 γ 会把整盘平移走，星位/判据都以原点为准
 	host._cube_star_tiles = _hepta_star_current()
 	print("生成随机七曜棋盘(七格网) 种子=", host._rand_seed, " 目标=", target, " 实际=", host.tiles.size(),
@@ -784,5 +784,3 @@ func _random_ngrid_gammas(dim: int, def_gamma: float, rng: RandomNumberGenerator
 		s += g
 	gs.append(posmod(posmod(def_gamma * float(dim), 1.0) - s, 1.0))
 	return gs
-
-
