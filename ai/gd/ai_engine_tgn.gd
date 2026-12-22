@@ -37,7 +37,7 @@ extends RefCounted
 @export var root_width: int = 10
 @export var max_playouts: int = 300
 @export var threads: int = 1
-## 前向使用的线程数（0 = 自动：留两核给游戏与渲染）
+## 前向使用的线程数（0 = 自动：约 1/8 核、上限 2，给渲染留核；要更快可给 4）
 @export var net_threads: int = 0
 @export var komi: float = 0.0
 ## 停手门：空点 ≤ max(floor, frac·n) 时才允许停手（与训练同口径）
@@ -67,6 +67,9 @@ var _ready_net: bool = false
 var _last_move: int = -1
 var _job: int = -1
 var _job_result: Dictionary = {}
+var _load_job: int = -1
+var _load_net: TGNNet = null
+var _load_state: int = 0          # 0 未开始 / 1 载入中 / 2 完成 / 3 失败
 
 func setup(adjacency: Array, ai: int, seed: int = 0) -> void:
 	ai_color = ai
@@ -74,6 +77,10 @@ func setup(adjacency: Array, ai: int, seed: int = 0) -> void:
 	_build_topology(adjacency)
 
 func _build_topology(adjacency: Array) -> void:
+	# worker 正在读 `_tk` 的旧拓扑（`_run_think`）；换掉前必须等它跑完，否则数据竞争
+	if _job != -1:
+		WorkerThreadPool.wait_for_task_completion(_job)
+		_job = -1
 	adj = adjacency
 	n = adjacency.size()
 	_tk = TGNTile.new()
@@ -100,15 +107,43 @@ func set_geometry(_tile_idx: Array, _verts: Array) -> void:
 ##   原实现在这里直接判失败并弹窗，于是玩家一进对局就吃一个报错。
 ##   现在拆成两件事：权重（与盘无关）先载；拓扑（与盘有关）留到第一次真要用时再建，
 ##   并在 `choose_move_async` 里**等**盘出现（最多 `wait_board_s` 秒）。
+## ★ 2026-12-20：权重读盘 + ORT 建 session（1.3M 模型）放后台线程 —— 在主线程做要卡几秒。
+##   幂等：重复调用只在跑/失败时不重复起任务。
 func prewarm() -> void:
-	if _net == null:
-		_net = TGNNet.new()
-		if not _net.load_weights("res://ai/tgn_weights.bin", "res://ai/tgn_weights.json"):
-			_fail("权重载入失败（res://ai/tgn_weights.bin）")
-			return
+	if _load_state == 1 or _load_state == 3:
+		return
+	if _load_state == 2:
+		_try_bind_topology()
+		return
+	_load_state = 1
+	_load_net = null
+	_load_job = WorkerThreadPool.add_task(_run_load, false, "tgn-load")
+
+func _run_load() -> void:
+	var net := TGNNet.new()
+	if net_threads > 0:
+		net.native_threads = net_threads   # 必须在 load_weights 之前：ORT 线程数只在建 session 时读
+	if net.load_weights("res://ai/tgn_weights.bin", "res://ai/tgn_weights.json"):
+		_load_net = net
+		_load_state = 2
+	else:
+		_load_state = 3
+
+## 主线程轮询载入任务（非阻塞）；完成时接手 `_net` 并绑拓扑。
+func _poll_load() -> void:
+	if _load_job == -1 or not WorkerThreadPool.is_task_completed(_load_job):
+		return
+	WorkerThreadPool.wait_for_task_completion(_load_job)
+	_load_job = -1
+	if _load_state == 2 and _load_net != null:
+		_net = _load_net
+		_load_net = null
 		print("[天工] 权重就绪：第 %s 代，%d 个张量" % [
 			str(_net.meta.get("gen", "?")), _net._T.size()])
-	_try_bind_topology()
+		_try_bind_topology()
+	else:
+		_load_state = 3
+		_fail("权重载入失败（res://ai/tgn_weights.bin）")
 
 ## 权重是否已载（与盘无关）
 func _weights_ready() -> bool:
@@ -137,12 +172,14 @@ func _try_bind_topology() -> bool:
 
 func _bind_net() -> void:
 	_net.set_topology(_tk.adj_pad, _tk.nb_mask, _tk.dist_bin, _tk.n, _tk.deg_max)
-	_net.threads = net_threads if net_threads > 0 else maxi(1, mini(OS.get_processor_count() - 2, 12))
+	_net.threads = net_threads if net_threads > 0 else clampi(OS.get_processor_count() / 8, 1, 2)
 	_ready_net = true
 
 func _ensure_net() -> bool:
+	_poll_load()
 	if not _weights_ready():
 		prewarm()
+		_poll_load()
 		if not _weights_ready():
 			return false
 	return _try_bind_topology()
@@ -165,6 +202,9 @@ func join_async_thread() -> void:
 	if _job != -1:
 		WorkerThreadPool.wait_for_task_completion(_job)
 		_job = -1
+	if _load_job != -1:
+		WorkerThreadPool.wait_for_task_completion(_load_job)
+		_load_job = -1
 
 ## 同步入口：本档会算 2~3 s，必须走异步（否则主线程卡住）。
 func choose_move(_board_dict: Dictionary, _ko: int, ai: int = -1) -> int:
@@ -182,7 +222,7 @@ func choose_move_async(board_dict: Dictionary, ko: int, ai: int = -1) -> int:
 	var waited := 0
 	var tree := Engine.get_main_loop() as SceneTree
 	while not _ensure_net():
-		if _closed or host == null or not is_instance_valid(host):
+		if _closed or _load_state == 3 or host == null or not is_instance_valid(host):
 			return -1
 		if waited >= int(wait_board_s * 1000.0):
 			_fail("等了 %.0f 秒仍没有盘面拓扑：adjacency=%d，tiles=%d" % [
@@ -195,13 +235,13 @@ func choose_move_async(board_dict: Dictionary, ko: int, ai: int = -1) -> int:
 		waited += 100
 	if _closed:
 		return -1
-	# ① 特征（2~3 ms，主线程即可）
-	var fb: Dictionary = _tk.build(board_dict, ai_color, ko, komi, _ply_of(board_dict))
-	var X: PackedFloat32Array = fb["X"]
-	var G: PackedFloat32Array = fb["G"]
-	# ③ 前向放线程里（不能占主线程）；不 await host（场景可能已释放）
+	# ② 特征 + 前向都放线程里：特征在 360 格盘上也要几十 ms（n² 邻居统计 + 80 轮 Jacobi），
+	#    留在主线程就是每手一次掉帧。盘面先快照，worker 只读它（主线程可能 reset 改 board）。
+	var bd: Dictionary = board_dict.duplicate()
+	var ply_now: int = _ply_of(bd)
 	_job_result = {}
-	_job = WorkerThreadPool.add_task(_run_forward.bind(X, G), false, "tgn-forward")
+	_job = WorkerThreadPool.add_task(
+		_run_think.bind(bd, ko, ai_color, komi, ply_now), false, "tgn-think")
 	while not _closed and not WorkerThreadPool.is_task_completed(_job):
 		if tree != null:
 			await tree.process_frame
@@ -215,13 +255,18 @@ func choose_move_async(board_dict: Dictionary, ko: int, ai: int = -1) -> int:
 	if _job_result.is_empty():
 		_fail("前向没有返回结果")
 		return -1
-	var logits: PackedFloat32Array = _job_result["logits"]
-	last_value = float(_job_result["value"])
+	var fb: Dictionary = _job_result["fb"]
+	var out: Dictionary = _job_result["out"]
+	if not out.has("logits"):
+		_fail("前向失败：%s" % str(out))
+		return -1
+	var logits: PackedFloat32Array = out["logits"]
+	last_value = float(out["value"])
 	# ④ 合法掩码 + 停手门
 	var legal: PackedInt32Array = fb["legal"]
 	var empties := 0
 	for i in n:
-		if int(board_dict.get(i, 0)) == 0:
+		if int(bd.get(i, 0)) == 0:
 			empties += 1
 	var pass_ok: bool = empties <= maxi(pass_floor, int(pass_frac * float(n))) or legal.size() == 0
 	var best := -1
@@ -230,12 +275,16 @@ func choose_move_async(board_dict: Dictionary, ko: int, ai: int = -1) -> int:
 	var eye_best_v := -1.0e30
 	var eye_skipped := 0
 	var ranked: Array = []
+	# 超级劫指纹对整盘只有一个值：每候选重算 `_superko_hash()` 是 O(n)，整轮就是 O(n²)
+	# 主线程卡顿（360 格约 20~30 ms）⇒ 算一次传进去
+	var rk0 = host.get("_rk") if host != null and is_instance_valid(host) else null
+	var base_h: int = int(rk0._superko_hash()) if rk0 != null and rk0.has_method("_superko_hash") else -1
 	for v in legal:
-		if not _is_playable(v):
+		if not _is_playable(v, base_h):
 			continue
 		# 自填单点眼：训练后仍有约 10% 的机会率，规则层再兜一道。
 		# 只在还有别的合法着法时跳过；若全盘只剩眼位（且停手门未开），退回最佳眼位。
-		if _is_own_eye(v, ai_color, board_dict):
+		if _is_own_eye(v, ai_color, bd):
 			eye_skipped += 1
 			if logits[v] > eye_best_v:
 				eye_best_v = logits[v]
@@ -258,24 +307,31 @@ func choose_move_async(board_dict: Dictionary, ko: int, ai: int = -1) -> int:
 		print("[天工] 跳过 %d 个自填眼位" % eye_skipped)
 	if not quiet:
 		print("[天工] 第 %d 手：%s（%.0f ms，价值 %.3f，前三个 %s）" % [
-			_ply_of(board_dict), "停手" if best < 0 else ("t%d" % best), last_ms, last_value, str(last_top)])
+			ply_now, "停手" if best < 0 else ("t%d" % best), last_ms, last_value, str(last_top)])
 	if best < 0 and not pass_ok:
 		_fail("有 %d 个空点但全被规则裁掉（这是缺陷，不是停手）" % empties)
 		return -1
 	return int(best)
 
-func _run_forward(X: PackedFloat32Array, G: PackedFloat32Array) -> void:
-	_job_result = _net.forward(X, G)
+## worker：特征 + 前向一次算完（`_tk.build` 只读 `_tk` 的拓扑字段 ⇒ 与主线程不冲突；
+## 唯一要求是 `_build_topology()` 换拓扑前先等掉 `_job`）。
+func _run_think(bd: Dictionary, ko: int, color: int, km: float, ply: int) -> void:
+	var fb: Dictionary = _tk.build(bd, color, ko, km, ply)
+	var out: Dictionary = _net.forward(fb["X"], fb["G"])
+	_job_result = {"fb": fb, "out": out}
 
 ## 规则裁决（空点/劫/自杀/超级劫由游戏侧决定）。取不到就按"可下"处理，
 ## 最终仍由 `place_stone()` 兜底 —— 但下面这层能避免网络把访问量花在禁着上。
-func _is_playable(v: int) -> bool:
+func _is_playable(v: int, base_h: int = -1) -> bool:
 	if host == null or not is_instance_valid(host):
 		return true
+	var rk = host.get("_rk")
+	if rk != null and rk.has_method("can_place_at"):
+		# 内核 `can_place_at` 已含超级劫；旧写法另调一次 `_superko_blocks` 是把 O(n) 哈希算两遍
+		return bool(rk.can_place_at(v, ai_color, base_h))
 	if host.has_method("can_place_at") and not bool(host.can_place_at(v, ai_color)):
 		return false
-	var rk = host.get("_rk")
-	if rk != null and rk.has_method("_superko_blocks") and bool(rk._superko_blocks(v, ai_color)):
+	if rk != null and rk.has_method("_superko_blocks") and bool(rk._superko_blocks(v, ai_color, base_h)):
 		return false
 	return true
 

@@ -169,8 +169,10 @@ func _superko_commit() -> void:
 ## 「在 `tile_id` 落 `color`」之后的局面指纹（**只读预测**，供 `can_place_at()` 用）。
 ## 提子判定与 `can_place_at()` ③ 同源（邻居敌串除本点外无气 ⇒ 该串被提），
 ## 依据：合法局面下远处的串不可能因这一手新死（同 `_xg_occ_play()` 的注释）。
-func _superko_hash_after(tile_id: int, color: int) -> int:
-	var h: int = _superko_hash() ^ int((host._superko_zob[tile_id] as Array)[color])
+## ★ `base_h` 可选：盘面不变时 `_superko_hash()` 对整盘是同一个值，批量试候选手（AI 掩码）
+##   可先算一次传进来，免掉每候选一次 O(n) 重算；缺省 -1 = 照旧现算。
+func _superko_hash_after(tile_id: int, color: int, base_h: int = -1) -> int:
+	var h: int = (_superko_hash() if base_h < 0 else base_h) ^ int((host._superko_zob[tile_id] as Array)[color])
 	var opp: int = Stone.WHITE if color == Stone.BLACK else Stone.BLACK
 	var seen := {}
 	for n in host.adjacency[tile_id]:
@@ -188,10 +190,10 @@ func _superko_hash_after(tile_id: int, color: int) -> int:
 ##   两者的一致性**不能用 `--hovertest` 覆盖** —— 那条穷举对照跑在 `_quiet_place = true` 下，
 ##   而 superko 在该语境被守卫关掉 ⇒ 必须由 `--rulestest` 的 superko 专项判据单独钉死
 ##   （夹具法：把"落子后指纹"直接塞进历史，再对拍两个函数都必须拒）。
-func _superko_blocks(tile_id: int, color: int) -> bool:
+func _superko_blocks(tile_id: int, color: int, base_h: int = -1) -> bool:
 	if host._quiet_place and not host._superko_enforce:
 		return false
-	return host._superko_hist.has(_superko_hash_after(tile_id, color))
+	return host._superko_hist.has(_superko_hash_after(tile_id, color, base_h))
 
 ## 这一手**棋理上是否可下**（空点 + 非劫点 + 不是自杀）—— ★ **只读、无副作用**，
 ## 供 `_draw_hover_preview()` 用（每帧都要问，不能真去 `place_stone` 试一手再回滚）。
@@ -205,7 +207,7 @@ func _superko_blocks(tile_id: int, color: int) -> bool:
 ##   ② 邻居里有**同色串、且该串除这一点外还有别的气** → 连上去就有气；
 ##      （注意不能只看「有同色邻居」——单气串被自己堵上最后一口气照样是自杀）
 ##   ③ 邻居里有**敌方串、且该串除这一点外已无气** → 提子腾出的点就是自己的气（含打劫提）。
-func can_place_at(tile_id: int, color: int = -1) -> bool:
+func can_place_at(tile_id: int, color: int = -1, base_h: int = -1) -> bool:
 	if tile_id < 0 or tile_id >= host.tiles.size():
 		return false
 	if host.board.get(tile_id, Stone.EMPTY) != Stone.EMPTY:
@@ -219,7 +221,7 @@ func can_place_at(tile_id: int, color: int = -1) -> bool:
 	#   而循环末尾那个 `return false` 是"①②③ 都不成立"的**不可下**分支 ——
 	#   加在那儿等于没加（结果本来就是 false），这是写这条时差点踩进去的错。
 	#   放前面还有个好处：`_quiet_place` 时本函数第一行就返回 false ⇒ 穷举对照零成本。
-	if _superko_blocks(tile_id, c):
+	if _superko_blocks(tile_id, c, base_h):
 		return false
 	for n in host.adjacency[tile_id]:
 		var v: int = host.board[n]

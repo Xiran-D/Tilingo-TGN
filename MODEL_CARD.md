@@ -7,10 +7,10 @@
 | 项 | 值 |
 |---|---|
 | 名称 | TGN（Tile Graph Net），中文名「天工」 |
-| 版本 | gen 41（内部代号 **P4b**） |
+| 版本 | gen 41 蒸馏权重（1.3M 档，D160 / FFN320；教师为 P4b gen41） |
 | 任务 | 平面镶嵌图上的围棋（图围棋）：**策略**（每点落子 + 停一手）、**价值**（当前行棋方胜率 / 目差）、**归属**（每点终局归属） |
-| 模型文件 | `ai/tgn.onnx`（1,945,364 B，动态拓扑，ONNX opset 17）<br>`ai/tgn_weights.bin`（1,885,944 B，89 个张量 / 471,486 个 float32）+ `ai/tgn_weights.json`（索引与超参） |
-| 参数量 | 471,486（约 0.47 M） |
+| 模型文件 | `ai/tgn.onnx`（5,250,660 B，动态拓扑，ONNX opset 17）<br>`ai/tgn_weights.bin`（5,191,160 B，89 个张量 / 1,297,790 个 float32）+ `ai/tgn_weights.json`（索引与超参） |
+| 参数量 | 1,297,790（约 1.3 M） |
 | 训练框架 / 推理 | PyTorch（训练）→ ONNX Runtime 1.20.1 CPU（原生推理，2~4 ms/次）；无 ONNX 时可回退纯 GDScript 前向（约 2~3 s/次） |
 | 训练数据 | **纯自对弈**，零人类棋谱、零人类特征工程网络 |
 | 覆盖盘型 | 训练与选代都只在 13×13 档彭罗斯盘 `penrose_m`（n=170 格）上；ONNX 拓扑输入是动态的（按 n 传入），170 / 360 点的盘都能跑，但**只在 170 点上验证过棋力** |
@@ -47,13 +47,13 @@
 ## 结构
 
 ```
-x (n×28), g (7)  ──►  Linear 96  +  g 广播相加
+x (n×28), g (7)  ──►  Linear 160  +  g 广播相加
                         │
-                 5 × LocalBlock   （邻域注意力：只在共享边的邻居上做 softmax，4 头，FFN 192，GELU + LayerNorm）
+                 5 × LocalBlock   （邻域注意力：只在共享边的邻居上做 softmax，4 头，FFN 320，GELU + LayerNorm）
                         │
                  1 × GlobalBlock  （全图注意力：13 档跳数分箱的 Graphormer 式偏置，2 头）
                         │
-                  LayerNorm(d=96)
+                  LayerNorm(d=160)
                   ┌─────┼──────────────┐
                policy   value          ownership
           (逐点 + 停手)  (tanh 胜率)     (逐点归属)

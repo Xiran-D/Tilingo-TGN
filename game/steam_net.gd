@@ -527,6 +527,8 @@ const LOBBY_RECORD_KEY := "record"   # 房主战绩串（record_str()）
 const LOBBY_CODE_KEY := "code"
 ## 建房时的 unix 秒（房主时钟）。列表按它升序 = "等得最久的排最前"（用户要求可按等待时间筛选）。
 const LOBBY_CREATED_KEY := "created"
+## 快速匹配建房前选定的格数档（0 小 / 1 中 / 2 大）。写入后双方进局直接用它，不再在对局内挑。
+const LOBBY_SIZE_KEY := "size"
 
 ## 这次 `lobby_match_list` 回调是"按码查"还是"刷列表"。两种请求共用一条回调，必须留标记。
 var _pending_code_query: String = ""

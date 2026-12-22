@@ -38,6 +38,9 @@ var board_size: int = 1      # 尺寸档（由菜单写入）：SMALL(9×9) / ST
 ##       `--selfplay` / `--aispec` 那一族全靠它复现，改一格就是训练数据漂移。
 ##     · `board_random_shape` = 新的"随机形状、格数照档"，只有菜单会置真。
 var board_random_shape: bool = false
+## 联机格数档（0 小 / 1 中 / 2 大；-1 = 未预设，进局后照旧走房主选档 UI）。
+## 快速匹配在建房前就选定并写进房间数据，双方进局直接沿用。
+var online_size_tier: int = -1
 var board_type: int = BOARD_PENROSE   # 棋盘类型（菜单写入）：BOARD_PENROSE 等，为未来扩展预留
 ## 练习模式玩家执哪色（菜单「执色」下拉写入）：0 = 执黑（先手）/ 1 = 执白。
 ## ★★ 2026-11-24：这是第三根轴 —— 盘 / 格数档 / **执色**。人机的座位对调只由它决定

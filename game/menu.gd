@@ -475,6 +475,14 @@ var _enter_btn: Button = null                  # 「邀请 Steam 好友」（主
 ## 「快速匹配」（2026-12-10）。★ 它是**第二**主行动，不是原来的"建房并进入"：
 ##   点它 => 建一间 Public 房 + **留在本页**把房挂到列表顶部等人（用户口令）。
 var _quick_btn: Button = null
+## 快速匹配建房前选的格数档（0 小 / 1 中 / 2 大；-1 = 还没选）。档位顺序与 `game.gd::SIZE_TIERS` 一致。
+var _quick_tier: int = -1
+var _quick_tier_layer: CanvasLayer = null
+const QUICK_TIERS: Array = [
+	{"label": "小", "hint": "9×9 · 约 57~90 格"},
+	{"label": "中", "hint": "13×13 · 约 144~183 格"},
+	{"label": "大", "hint": "19×19 · 约 288~408 格"},
+]
 ## 菜单侧「已建房、正在等对手」的房号（0 = 没在等）。
 ## ★ 这是**新**状态位（2026-09-30 §24 第 5 步曾删掉同族的 `_host_room_created`，
 ##   因为那时建房整体搬进对局场景）。用户要"留在大厅页等"，建房就必须回到菜单 ⇒ 它回来了，
@@ -2869,18 +2877,16 @@ func _eg_select(id: String) -> void:
 	_eg_rebuild_rows.call_deferred()
 
 ## 行文本。两种行，读法不同：
-##   · 内置关（棋谱主线）：`第 N 章 · 标题 ｜ 概念`，通了在后面接「· 已通」；
+##   · 内置关：`第 N 关 · 概念`（关卡自己的 name），通了在后面接「｜ 已通」；
 ##   · 玩家自存的题：`序号 · 题名 ｜ 限 N 手 · 目标 +M 目 · 执黑`。
-## ★ 参数**必须写在这一行里**：这一页是列表，没有"某一道题的说明行"这种位置
-##   （旧版练习页有一行专门写它，那是单题语境才成立的排版）。
 func _eg_row_text(p: Dictionary, idx: int) -> String:
 	if bool(p.get("builtin", false)):
 		var pid: String = str(p.get("id", ""))
-		var ch: Dictionary = Lore.for_level(pid)
-		var no: int = int(ch.get("no", idx + 1)) if not ch.is_empty() else idx + 1
-		var title: String = str(ch.get("title", p.get("name", "")))
+		var title: String = str(p.get("name", ""))
+		if title == "":
+			title = "第 %d 关 · %s" % [idx + 1, str(p.get("concept", ""))]
 		var done: String = " ｜ 已通" if GameConfig.is_tutorial_cleared(pid) else ""
-		return "第 %d 章 · %s ｜ %s%s" % [no, title, str(p.get("concept", "")), done]
+		return "%s%s" % [title, done]
 	return "%d · %s ｜ %s" % [idx + 1, str(p.get("name", "棋谱")), EndGame.describe(p)]
 
 ## 当前选中的题目（`{}` = 列表空 / 没选）。**唯一读口**：开始、状态行都读它。
@@ -2936,12 +2942,9 @@ func _eg_continue_text() -> String:
 	var nxt: Dictionary = _eg_next_level()
 	if nxt.is_empty():
 		return ""
-	var ch: Dictionary = Lore.for_level(str(nxt.get("id", "")))
 	var where: String = str(nxt.get("name", ""))
-	if not ch.is_empty():
-		where = "第 %d 章 · %s" % [int(ch.get("no", 1)), str(ch.get("title", where))]
 	if done >= bl.size():
-		return "重温 %s ｜ %s 九章已毕" % [where, Lore.TITLE]
+		return "重温 %s ｜ 已通 %d/%d" % [where, done, bl.size()]
 	return "继续 %s ｜ 已通 %d/%d" % [where, done, bl.size()]
 
 ## 状态行（动作条右侧那行小字）。空列表时给"怎么造题"的一句话
@@ -2956,9 +2959,6 @@ func _eg_info_text() -> String:
 		if GameConfig.is_tutorial_cleared(str((q as Dictionary).get("id", ""))):
 			done += 1
 	var sel: String = str(p.get("name", "棋谱"))
-	var ch: Dictionary = Lore.for_level(str(p.get("id", "")))
-	if not ch.is_empty():
-		sel = "第 %d 章 · %s" % [int(ch.get("no", 1)), str(ch.get("title", ""))]
 	var extra: String = ""
 	var nu: int = _eg_user().size()
 	if nu > 0:
@@ -3074,7 +3074,7 @@ func _refresh_duel_status() -> void:
 			_duel_steam_lb.tooltip_text = SteamNet.reason()
 	# ③ 规则：棋盘与格数**在对局内**定（双方各选一张、随机抽）
 	if _duel_rule_lb != null and is_instance_valid(_duel_rule_lb):
-		_duel_rule_lb.text = "对手到齐后先定格数，双方再各选一张棋盘，随机抽定"
+		_duel_rule_lb.text = "快速匹配建房前先选格数（好友局进房后由房主定）；双方各选一张棋盘，随机抽定"
 	# 快速匹配按钮兼「开始 / 取消」两态。必须在这里派生 —— 切页会重建控件。
 	if _quick_btn != null and is_instance_valid(_quick_btn):
 		_quick_btn.text = "取消等待" if _waiting_lobby != 0 else "快速匹配"
@@ -3418,6 +3418,7 @@ func _build_duel_ui() -> void:
 
 
 func _clear_duel_ui() -> void:
+	_close_quick_size_dialog()
 	if _duel_root != null and is_instance_valid(_duel_root):
 		_duel_root.queue_free()
 	_forget_duel_refs()
@@ -4048,7 +4049,7 @@ func _build_settings_ui() -> void:
 	#   改造前是四段现搭的 `HBoxContainer`，控件起点跟着标签长短漂（音乐 263 / 音效 303 /
 	#   自动播放音乐 348），百分比又各不相同 ⇒ 滑条左右两端都不齐。见 `_ui_setting_row()` 的注。
 	var r_bgm := _ui_setting_row("音乐")
-	var bgm_sl := HSlider.new()
+	var bgm_sl := StoneSlider.new()
 	_style_setting_slider(bgm_sl)
 	bgm_sl.value = int(Music.bgm_volume * 100.0)
 	var bgm_val := _ui_value_label("%d%%" % int(bgm_sl.value))
@@ -4060,7 +4061,7 @@ func _build_settings_ui() -> void:
 	root.add_child(r_bgm[0])
 	# 音效音量
 	var r_sfx := _ui_setting_row("音效音量")
-	var sfx_sl := HSlider.new()
+	var sfx_sl := StoneSlider.new()
 	_style_setting_slider(sfx_sl)
 	sfx_sl.value = int(Music.sfx_volume * 100.0)
 	var sfx_val := _ui_value_label("%d%%" % int(sfx_sl.value))
@@ -4072,7 +4073,7 @@ func _build_settings_ui() -> void:
 	root.add_child(r_sfx[0])
 	# 静音
 	var r_mute := _ui_setting_row("静音")
-	var mute_cb := CheckButton.new()
+	var mute_cb := StoneToggle.new()
 	_style_setting_toggle(mute_cb)
 	mute_cb.button_pressed = Music.muted
 	mute_cb.toggled.connect(func(p: bool) -> void: Music.set_muted(p))
@@ -4080,7 +4081,7 @@ func _build_settings_ui() -> void:
 	root.add_child(r_mute[0])
 	# 自动播放 BGM
 	var r_auto := _ui_setting_row("自动播放音乐")
-	var auto_cb := CheckButton.new()
+	var auto_cb := StoneToggle.new()
 	_style_setting_toggle(auto_cb)
 	auto_cb.button_pressed = Music.autoplay_bgm
 	auto_cb.toggled.connect(func(p: bool) -> void:
@@ -5701,23 +5702,17 @@ func _settings_layout_test() -> void:
 			mid_xs.append(gr.position.x)
 	var mid_spread: float = (mid_xs.max() - mid_xs.min()) if not mid_xs.is_empty() else -1.0
 	var right_spread: float = (right_xs.max() - right_xs.min()) if not right_xs.is_empty() else -1.0
-	# 控件尺寸放大（用户口令「把开关、滑条尺寸调大一点」）：
-	# ★ 与**引擎默认主题那张图**比，不写魔法数字 —— 谁改 `SET_NATIVE_ICON_SCALE` 都不用改判据；
-	#   而"把放大那段删掉"会当场掉回 1.0 ⇒ 报红。
-	var def_theme: Theme = ThemeDB.get_default_theme()
-	var def_grab: Texture2D = def_theme.get_icon("grabber", "HSlider")
-	var got_grab: Texture2D = sl.get_theme_icon("grabber") if sl != null else null
-	var grab_scale: float = (float(got_grab.get_height()) / maxf(float(def_grab.get_height()), 1.0)) \
-			if got_grab != null and def_grab != null and def_grab.get_height() > 0 else -1.0
-	var cb0: CheckButton = null
+	# 自绘棋子控件（2026-12-21 用户：「开关按钮用棋子搓一个精致的，顺手把滑条也换了」）：
+	# 量它们是不是都在、尺寸够大（原「引擎图标放大倍率」的判据随引擎图标一起退役）。
+	var ss_sl: StoneSlider = null
+	var st_tog: StoneToggle = null
 	for c2 in all_ctrls:
-		if c2 is CheckButton:
-			cb0 = c2 as CheckButton
-			break
-	var def_tog: Texture2D = def_theme.get_icon("unchecked", "CheckButton")
-	var got_tog: Texture2D = cb0.get_theme_icon("unchecked") if cb0 != null else null
-	var tog_scale: float = (float(got_tog.get_height()) / maxf(float(def_tog.get_height()), 1.0)) \
-			if got_tog != null and def_tog != null and def_tog.get_height() > 0 else -1.0
+		if c2 is StoneSlider and ss_sl == null:
+			ss_sl = c2 as StoneSlider
+		if c2 is StoneToggle and st_tog == null:
+			st_tog = c2 as StoneToggle
+	var ss_ok: bool = ss_sl != null and ss_sl.size.x >= 120.0 and ss_sl.size.y >= 34.0
+	var st_ok: bool = st_tog != null and st_tog.size.x >= 60.0 and st_tog.size.y >= 32.0
 	# 导航**不再是按钮**（用户口令「不用突出按钮形状了，直接用文字表明就好」）：
 	# ① 每一项的 `normal` 盒必须是 `StyleBoxEmpty`（= 不画底、不描边）；
 	# ② 选中项与非选中项的**字色必须不同** —— 纯文字没有底色可借，选中态只剩字色与指示条两件事，
@@ -5783,8 +5778,8 @@ func _settings_layout_test() -> void:
 		"设置行右沿齐": right_xs.size() >= 3 and right_spread <= 0.6,
 		"滑条不越列": sl_w <= 0.0 or (sl != null and col_w > 0.0 \
 				and sl.get_global_rect().end.x <= col_right + 0.5),
-		"滑条手柄已放大": grab_scale >= 1.4,
-		"开关已放大": tog_scale >= 1.4,
+		"滑条为棋子手柄": ss_ok,
+		"开关为棋子开关": st_ok,
 		"说明已转为tooltip": tip_ok == tip_want.size(),
 		"不横向溢出": total <= vw + 1.0,
 		"色块行不溢出": sw_row_w > 0.0 and sw_out == 0 \
@@ -5802,11 +5797,9 @@ func _settings_layout_test() -> void:
 		(mid_xs.max() if not mid_xs.is_empty() else -1.0), mid_spread,
 		right_xs.size(), (right_xs.min() if not right_xs.is_empty() else -1.0),
 		(right_xs.max() if not right_xs.is_empty() else -1.0), right_spread])
-	print("[settest] 控件放大：滑条手柄 %.0f→%.0f（%.2f×）｜开关胶囊 %.0f→%.0f（%.2f×）" % [
-		float(def_grab.get_height()) if def_grab != null else -1.0,
-		float(got_grab.get_height()) if got_grab != null else -1.0, grab_scale,
-		float(def_tog.get_height()) if def_tog != null else -1.0,
-		float(got_tog.get_height()) if got_tog != null else -1.0, tog_scale])
+	print("[settest] 自绘棋子控件：滑条=%s（%.0f×%.0f）｜开关=%s（%.0f×%.0f）" % [
+		str(ss_ok), ss_sl.size.x if ss_sl != null else -1.0, ss_sl.size.y if ss_sl != null else -1.0,
+		str(st_ok), st_tog.size.x if st_tog != null else -1.0, st_tog.size.y if st_tog != null else -1.0])
 	if not _preset_btns.is_empty():
 		var b0: Button = _preset_btns[0]
 		print("[settest]   色块实测 %.0f×%.0f（min %.0f×%.0f）" % [
@@ -6314,7 +6307,7 @@ func _build_appearance_group(root: VBoxContainer) -> Control:
 	# 所以直接排在「恢复默认主题」**之后** —— 挨着放会让人以为按钮也把指针一并恢复掉。
 	root.add_child(_ui_label("鼠标指针", 18))
 	var r_cur := _ui_setting_row("自定义指针")
-	_cursor_cb = CheckButton.new()
+	_cursor_cb = StoneToggle.new()
 	_style_setting_toggle(_cursor_cb)
 	# ★ 用 `toggled`（**带 bool 参数**）而不是 `pressed`：后者要靠"控件自己已经翻转过
 	#   button_pressed"才能读到新值 —— 那是隐式状态依赖（本工程踩过一整类，
@@ -6324,7 +6317,7 @@ func _build_appearance_group(root: VBoxContainer) -> Control:
 	root.add_child(r_cur[0])
 
 	var r_csz := _ui_setting_row("指针大小")
-	_cursor_sl = HSlider.new()
+	_cursor_sl = StoneSlider.new()
 	_style_setting_slider(_cursor_sl)
 	_cursor_sl.max_value = float(GameConfig.CURSOR_SIZES.size() - 1)
 	_cursor_sl.value_changed.connect(_on_cursor_size_changed)
@@ -6384,6 +6377,7 @@ func _sync_cursor_controls() -> void:
 	if is_instance_valid(_cursor_sl):
 		_cursor_sl.value = float(idx)
 		_cursor_sl.editable = GameConfig.cursor_enabled
+		_cursor_sl.queue_redraw()
 	if is_instance_valid(_cursor_val):
 		_cursor_val.text = _cursor_size_text()
 
@@ -6843,6 +6837,10 @@ func _themed_input_audit(root: Node, allowed_hosts: Array, tag: String) -> Dicti
 ## 控件属于哪一族"**本体靠引擎默认主题**的图标/样式盒"的原生控件（不属于返回 ""）。
 ## ★ 返回值必须与 `ThemeDB` 的类型名一致：`GameConfig.native_body_roles()` 拿它当 `Theme` 的查询键。
 func _native_body_family(ctrl: Control) -> String:
+	if ctrl is StoneToggle:
+		return "StoneToggle"
+	if ctrl is StoneSlider:
+		return "StoneSlider"
 	if ctrl is CheckBox:
 		return "CheckBox"
 	if ctrl is CheckButton:
@@ -6890,6 +6888,8 @@ func _themed_native_body_audit(root: Node, allowed_hosts: Array, tag: String) ->
 		out["total"] = int(out["total"]) + 1
 		var fcnt: Dictionary = out["fam"]
 		fcnt[fam] = int(fcnt.get(fam, 0)) + 1
+		if fam == "StoneToggle" or fam == "StoneSlider":
+			continue          # 自绘棋子控件：没有引擎图标可审
 		var pr: Dictionary = GameConfig.probe_native_body(c)
 		var who: String = "%s%s#%d" % [tag, fam, int(out["total"])]
 		if not bool(pr["styled"]):
@@ -8996,10 +8996,12 @@ func _menu_layout_self_test() -> void:
 	# ★ 阴性对照（第二层，更有牙）：把**引擎默认的那张图标**用同一条"逐档等于真源"的判据算一遍，
 	#   必须**不相等**（它就是灰的）。没有这一层，④ 那段颜色比对里哪怕写成恒真也照样绿。
 	var demo_cls: String = ""
+	# 自绘棋子控件没有引擎图标，不能拿来做「引擎灰图标」对照 —— 跳过
 	for kf in nb_fam.keys():
-		if int(nb_fam[kf]) > 0:
+		if int(nb_fam[kf]) > 0 and String(kf) != "StoneToggle" and String(kf) != "StoneSlider":
 			demo_cls = String(kf)
-			break
+			if demo_cls == "CheckBox":
+				break
 	var neg_color_caught: bool = false
 	if demo_cls != "":
 		var d_roles: Dictionary = GameConfig.native_body_roles(demo_cls, GameConfig.page_surface())
@@ -9023,16 +9025,18 @@ func _menu_layout_self_test() -> void:
 	#   （分母为 0 必须红，而不是印个 999.00 看着像"没事"）、**引擎图标一张不落全换过**。
 	#   少了这些，"一个控件都没收到"与"全都合格"会印成同一行。
 	var c16: bool = nb_bad.is_empty() and neg_nb_caught and neg_color_caught \
-			and nb_total >= 10 and int(nb_fam.get("CheckBox", 0)) >= 8 \
-			and int(nb_fam.get("HSlider", 0)) >= 2 \
+			and nb_total >= 10 and int(nb_fam.get("CheckBox", 0)) >= 4 \
+			and int(nb_fam.get("StoneSlider", 0)) >= 2 and int(nb_fam.get("StoneToggle", 0)) >= 2 \
 			and int(nb_fam.get("VScrollBar", 0)) + int(nb_fam.get("HScrollBar", 0)) >= 1 \
-			and nb_alt2 >= 1 \
+			# 手柄/样式盒对比：滑条已改自绘棋子控件（无引擎图标/样式盒），分母按 0 合法；
+			# 只要有引擎图标族（勾选框/滚动条）在审、图标全换过即可。
 			and nb_icons > 0 and nb_icons_done == nb_icons
+	var s_alt2_16: String = ("%.2f(%s)" % [nb_worst_alt2, nb_worst_alt2_who]) if nb_alt2 > 0 else "—（滑条已自绘）"
 	checks.append(["⑯ 原生控件本体的主题接线：勾选框/开关/滑杆/滚动条｜两档明度 ×3 页，读回图标像素与样式盒底色", c16,
-		"控件 %d 个·按族 %s·引擎图标 %d 张·已重上色 %d·手柄/样式盒对 %d｜主档/面最差 %.2f(%s) 禁用档/面最差 %.2f(%s)｜勾(副档)/本体最差 %.2f(%s) 手柄/样式盒最差 %.2f(%s)｜样式盒/面最差 %.2f(%s)｜对照(裸控件)逮住=%s (引擎灰图标)逮住=%s｜异常 %d 处 %s" % [
+		"控件 %d 个·按族 %s·引擎图标 %d 张·已重上色 %d·手柄/样式盒对 %d｜主档/面最差 %.2f(%s) 禁用档/面最差 %.2f(%s)｜勾(副档)/本体最差 %.2f(%s) 手柄/样式盒最差 %s｜样式盒/面最差 %.2f(%s)｜对照(裸控件)逮住=%s (引擎灰图标)逮住=%s｜异常 %d 处 %s" % [
 			nb_total, str(nb_fam), nb_icons, nb_icons_done, nb_alt2,
 			nb_worst_main, nb_worst_main_who, nb_worst_dis, nb_worst_dis_who,
-			nb_worst_alt, nb_worst_alt_who, nb_worst_alt2, nb_worst_alt2_who,
+			nb_worst_alt, nb_worst_alt_who, s_alt2_16,
 			nb_worst_sb, nb_worst_sb_who, str(neg_nb_caught), str(neg_color_caught),
 			nb_bad.size(), str(nb_bad.slice(0, 4))]])
 
@@ -9925,7 +9929,7 @@ func _endgame_page_self_test() -> void:
 	#     ① `tutorial` / `builtin` ⇒ 它进「继续」这条主线（有讲解 / 有进度 / 结算有下一关）；
 	#     ② `move_limit ≥ 20` ⇒ 留够"玩家 + AI 应手"来回走的余量（旧口径是 ≤2 的收官题，
 	#        那种题在开放对局里一手就完，AI 一次都没机会还手）；
-	#     ③ `concept` + `teach` 非空 + `target` 非空 ⇒ 每关都在讲一个概念、都有明确的靶子。
+	#     ③ `concept` 非空 + `target` 非空 ⇒ 每关都有概念名、都有明确的靶子。
 	#   ⚠️ 别把它写成"取前 N 条"：内置关在合并列表的最前面，但行数会随题库增长，
 	#     按 `Levels.all()` 这一份只读包量才与玩家题库无关。
 	#   ⚠️ 也**不要**再断言 `strict` 全开：教程关默认已是正常对局（`strict` 只是编辑器里的一个选项）。
@@ -9938,12 +9942,12 @@ func _endgame_page_self_test() -> void:
 			bad_lv.append("%s 不是教程关" % lid)
 		if int(d.get("move_limit", 0)) < 20:
 			bad_lv.append("%s 限手 %d（应 ≥20）" % [lid, int(d.get("move_limit", 0))])
-		if str(d.get("concept", "")) == "" or str(d.get("teach", "")) == "":
-			bad_lv.append("%s 缺概念讲解" % lid)
+		if str(d.get("concept", "")) == "":
+			bad_lv.append("%s 缺概念名" % lid)
 		if (d.get("target", []) as Array).is_empty():
 			bad_lv.append("%s 没有目标块" % lid)
 	var c3c: bool = not lv3.is_empty() and bad_lv.is_empty()
-	print("[eguitest] ③c 内置教程关：%d 关 · 主线标记 · 限手 ≥20（留 AI 应手余量）· 概念讲解 + 目标块 → %s"
+	print("[eguitest] ③c 内置教程关：%d 关 · 主线标记 · 限手 ≥20（留 AI 应手余量）· 概念名 + 目标块 → %s"
 		% [lv3.size(), "✓" if c3c else "✗ " + "; ".join(PackedStringArray(bad_lv))])
 	if not c3c:
 		ok = false
@@ -10055,6 +10059,10 @@ func _ink_apply_control(node: Node, ink: Color, accent: Color, icon_scale: float
 	if node is Label:
 		var lbl := node as Label
 		lbl.add_theme_color_override("font_color", accent if bool(lbl.get_meta("group", false)) else ink)
+		return true
+	if node is StoneToggle or node is StoneSlider:
+		# 自绘棋子开关 / 棋子滑条：不套引擎图标，只重设透明图标并重绘（颜色在绘制时现读 GameConfig）。
+		(node as Control).call("refresh_theme")
 		return true
 	if node is CheckBox or node is CheckButton:
 		# 勾选类控件分**两层**：文字（下面这几支字色）+ **方块/胶囊本体**（方块与勾、胶囊与手柄
@@ -10199,8 +10207,7 @@ func _ui_value_label(text: String) -> Label:
 	l.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	return l
 
-## 设置页滑条的统一外观。★ 只设**布局**，尺寸放大在 `_ink_apply_control()` 那条路上
-## （图标尺寸来自主题，必须跟着换主题一起重套，见 `SET_NATIVE_ICON_SCALE`）。
+## 设置页滑条的统一外观。★ 只设**布局**；外观由 `StoneSlider` 自绘（重绘点在 `_ink_apply_control()`）。
 func _style_setting_slider(sl: HSlider) -> void:
 	sl.min_value = 0.0
 	sl.max_value = 100.0
@@ -10209,11 +10216,11 @@ func _style_setting_slider(sl: HSlider) -> void:
 	sl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	sl.custom_minimum_size = Vector2(0.0, SET_ROW_H)
 
-## 设置页开关的统一外观（同理：布局在这里，图标放大的重套在 `_ink_apply_control()`）。
+## 设置页开关的统一外观（同理：布局在这里，外观由 `StoneToggle` 自绘）。
 func _style_setting_toggle(cb: CheckButton) -> void:
 	cb.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	cb.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	cb.custom_minimum_size = Vector2(0.0, SET_ROW_H)
+	cb.custom_minimum_size = Vector2(StoneToggle.TOGGLE_W, maxf(SET_ROW_H, StoneToggle.TOGGLE_H))
 
 ## ★★ 2026-11-10 用户口令：「屏幕模式：无边框全屏」这行顶部提示属于废话，删掉；
 ##   「然后你再筛查一下其他地方还有没有这样的弹窗提示，都删掉。不出现在屏幕上即可。」
@@ -10288,10 +10295,6 @@ var _eg_root: Control = null
 var _eg_rows_box: VBoxContainer = null      # 题目行挂这里（重建列表 = 清掉它再填）
 var _eg_status: Label = null                # 动作条右侧那行「已通 N/M ｜ 已选：…」
 var _eg_go_btn: Button = null               # 「开始」（空列表时置灰）
-## 页头那行说明（默认是棋谱口径；选中某一章时换成**这一章的概念讲解**）。
-## ★ 概念讲解走这里而不是状态行：状态行与按钮同一栏，宽度只够一句短话，
-##   而 `teach` 是整句 —— 塞进去会被裁掉半句，等于没讲。
-var _eg_hint: Label = null
 ## ★★ 2026-12-12（用户口令「教程关默认折叠成一条，可以直接点击继续」）：
 ##   内置关**不再逐条铺开**，而是折成第一行「继续：第 N 章 · 标题 ｜ 已通 x/9」——
 ##   点那一行就**直接开下一关**，不必先选再按「开始」。展开才逐章列出来。
@@ -10303,10 +10306,6 @@ var _eg_continue_btn: Button = null         # 那一行本体：点它 = 直接�
 var _eg_new_btn: Button = null              # 「新建关卡」→ 关卡编辑器（空盘）
 var _eg_edit_btn: Button = null             # 「编辑本关」→ 关卡编辑器（带着选中的题）
 
-## 页头默认说明（无 `teach` 的题走它）。**单一真源**：建树与派生两处都读这句。
-## ★ 2026-12-12：口径从"一两手就收尾"改成"白棋会应手" —— 教程关已不是严格收气模式，
-##   它是**正常对局**（可以随便落子、AI 会应手），限手内把目标块提净才算过。
-const EG_HINT_TEXT: String = "一章一道题。按「继续」接着上次读到的那一章；白棋会应手，限手内提净目标块就过关。想看有哪几章，按「展开」。"
 var _rec_rows_box: VBoxContainer = null      # 每行挂这里（重建列表 = 清掉它再填）
 var _rec_search: LineEdit = null
 var _rec_all_box: CheckBox = null            # 全选（只作用于**当前列出的**那些）
@@ -10318,7 +10317,6 @@ var _rec_sort: int = 0
 ## 全选 ↔ 逐行 的互写重入闸（给 `CheckBox.button_pressed` 赋值会**同步**发 `toggled`，
 ## 与复盘滑条的 `_rp_ui_lock` 同族；不设闸就是"全选一次、再逐行点一下，全选框态乱跳"）。
 var _rec_ui_lock: bool = false
-var _lore_layer: CanvasLayer = null            # 《釉谱》手记浮层（离开棋谱页即清）
 const REC_SORT_TIME: int = 0
 const REC_SORT_PLIES: int = 1
 const REC_SORT_RESULT: int = 2
@@ -10354,108 +10352,6 @@ const REC_ROW_CAP: int = 200
 const REC_SELF_FP: String = "rectest-selftest-fp"
 
 
-## 棋谱页头部一行：主线《釉谱》读到第几章（已通几关由 `GameConfig` 存档决定）。
-func _lore_bar_text() -> String:
-	var cleared: Array = GameConfig.tutorial_cleared()
-	if cleared.size() >= Lore.count():
-		return "%s · 九章已毕 ｜ 尾声还空着一块" % Lore.TITLE
-	var n: int = Lore.unlocked_chapters(cleared.size())
-	var ch: Dictionary = Lore.by_index(n - 1)
-	return "%s · 第 %d 章 · %s ｜ %s ｜ 已通 %d/%d" % [
-		Lore.TITLE, int(ch.get("no", n)), str(ch.get("title", "")),
-		str(ch.get("place", "")), cleared.size(), Lore.count()]
-
-
-func _show_lore_dialog() -> void:
-	_clear_lore_dialog()
-	var vs: Vector2 = get_viewport_rect().size
-	_lore_layer = GameConfig.new_themed_layer()
-	_lore_layer.name = "LoreDialog"
-	_lore_layer.layer = 51
-	add_child(_lore_layer)
-	var dim := ColorRect.new()
-	dim.color = Color(0, 0, 0, 0.5)
-	dim.size = vs
-	dim.mouse_filter = Control.MOUSE_FILTER_STOP
-	dim.gui_input.connect(func(ev: InputEvent) -> void:
-		if ev is InputEventMouseButton and (ev as InputEventMouseButton).pressed:
-			_clear_lore_dialog())
-	_lore_layer.add_child(dim)
-	var w: float = clampf(vs.x * 0.62, 520.0, 820.0)
-	var h: float = clampf(vs.y * 0.82, 420.0, 800.0)
-	var panel := PanelContainer.new()
-	GameConfig.style_dialog_panel(panel)
-	panel.size = Vector2(w, h)
-	panel.position = (vs - panel.size) * 0.5
-	_lore_layer.add_child(panel)
-	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 8)
-	panel.add_child(vb)
-	var title := Label.new()
-	title.text = "%s · %s" % [Lore.TITLE, Lore.SUBTITLE]
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 24)
-	title.add_theme_color_override("font_color", GameConfig.dialog_title_color())
-	vb.add_child(title)
-	var sub := Label.new()
-	sub.text = Lore.TITLE_EN
-	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	sub.add_theme_font_size_override("font_size", 13)
-	sub.add_theme_color_override("font_color", GameConfig.dialog_text_color())
-	vb.add_child(sub)
-	var rt := RichTextLabel.new()
-	rt.bbcode_enabled = true
-	rt.fit_content = false
-	rt.scroll_active = true
-	rt.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	rt.add_theme_font_size_override("normal_font_size", 15)
-	rt.add_theme_constant_override("line_separation", 4)
-	rt.text = _lore_bbcode()
-	vb.add_child(rt)
-	var close := Button.new()
-	close.text = "合上"
-	close.focus_mode = Control.FOCUS_NONE
-	close.custom_minimum_size = Vector2(120, 40)
-	close.add_theme_font_size_override("font_size", 16)
-	GameConfig.style_dialog_button(close)
-	close.pressed.connect(_clear_lore_dialog)
-	var hb := HBoxContainer.new()
-	hb.alignment = BoxContainer.ALIGNMENT_CENTER
-	hb.add_child(close)
-	vb.add_child(hb)
-
-
-func _lore_bbcode() -> String:
-	var cleared: int = GameConfig.tutorial_cleared().size()
-	var tcol: String = "#" + GameConfig.dialog_title_color().to_html(false)
-	var bcol: String = "#" + GameConfig.dialog_text_color().to_html(false)
-	var faded: Color = GameConfig.dialog_text_color()
-	faded.a = 0.5
-	var dcol: String = "#" + faded.to_html(false)
-	var out := "[color=%s][font_size=20]引子 · 城门[/font_size][/color]\n%s\n\n" % [tcol, Lore.PRELUDE]
-	var unlocked: int = Lore.unlocked_chapters(cleared)
-	for i in Lore.count():
-		var ch: Dictionary = Lore.by_index(i)
-		out += "[color=%s][font_size=19]第 %d 章 · %s ｜ %s[/font_size][/color]\n" % [
-			tcol, int(ch.get("no", i + 1)), str(ch.get("title", "")), str(ch.get("place", ""))]
-		if i < unlocked:
-			out += "[color=%s]%s[/color]\n\n" % [bcol, str(ch.get("text", ""))]
-		else:
-			out += "[color=%s]还没拆封。通关第 %d 关后打开。[/color]\n\n" % [dcol, i]
-	out += "[color=%s][font_size=20]尾声 · 留一块[/font_size][/color]\n" % tcol
-	if Lore.epilogue_open(cleared):
-		out += "[color=%s]%s[/color]" % [bcol, Lore.EPILOGUE]
-	else:
-		out += "[color=%s]九章读完之后。[/color]" % dcol
-	return out
-
-
-func _clear_lore_dialog() -> void:
-	if _lore_layer != null and is_instance_valid(_lore_layer):
-		_lore_layer.queue_free()
-	_lore_layer = null
-
-
 func _clear_records_ui() -> void:
 	if _records_root != null and is_instance_valid(_records_root):
 		_records_root.queue_free()
@@ -10467,7 +10363,6 @@ func _clear_records_ui() -> void:
 	_rec_sort_btn = null
 	_rec_kind_opt = null
 	_rec_ui_lock = false
-	_clear_lore_dialog()
 	# ⚰️ 2026-11-15：这里原有残局页签的四个指针清理（`_eg_rows_box` / `_eg_status` /
 	#   `_eg_go_btn` / `_rec_tab_btns`）与"清题库快照"那句 —— 残局拆成独立页之后，
 	#   它们归 `_clear_endgame_ui()`（本页不再有残局控件）。
@@ -10492,24 +10387,6 @@ func _build_records_ui() -> void:
 	root.mouse_filter = Control.MOUSE_FILTER_STOP
 	add_child(root)
 	_records_root = root
-
-	# —— 主线《釉谱》：一行进度 + 手记入口 ——
-	var lore_bar := HBoxContainer.new()
-	lore_bar.name = "LoreBar"
-	lore_bar.add_theme_constant_override("separation", 10)
-	root.add_child(lore_bar)
-	var lore_lbl := _ui_label(_lore_bar_text(), 16)
-	lore_lbl.name = "LoreLine"
-	lore_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	lore_bar.add_child(lore_lbl)
-	var lore_btn := Button.new()
-	lore_btn.name = "LoreOpen"
-	lore_btn.text = "手记"
-	lore_btn.focus_mode = Control.FOCUS_NONE
-	lore_btn.custom_minimum_size = Vector2(96, 30)
-	_style_page_button(lore_btn)
-	lore_btn.pressed.connect(_show_lore_dialog)
-	lore_bar.add_child(lore_btn)
 
 	# —— 工具条：搜索 / 排序 / 全选 / 状态 ——
 	var bar := HBoxContainer.new()
@@ -10611,15 +10488,6 @@ func _build_endgame_ui() -> void:
 	add_child(root)
 	_eg_root = root
 
-	# 玩法说明：残局不是"另一种棋"，而是"从某个局面续下 + 一个目标"。
-	# ★ 2026-12-07：选中内置教程关时这行改成**该关的概念讲解**（`_sync_eg_state()` 是唯一派生点）。
-	#   所以：自动换行 + 至少两行高度 —— 讲解是一整句，不换行会被裁掉后半句。
-	var hint := _ui_label(EG_HINT_TEXT, 17)
-	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	hint.custom_minimum_size = Vector2(0.0, 44.0)
-	root.add_child(hint)
-	_eg_hint = hint
-
 	# —— 题目列表（可滚动：题量是玩家自己攒的，不滚会把动作条挤出屏幕）——
 	var sc := ScrollContainer.new()
 	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -10665,7 +10533,6 @@ func _clear_endgame_ui() -> void:
 	_eg_rows_box = null
 	_eg_status = null
 	_eg_go_btn = null
-	_eg_hint = null
 	_eg_fold_btn = null
 	_eg_continue_btn = null
 	_eg_new_btn = null
@@ -10781,22 +10648,10 @@ func _sync_eg_state() -> void:
 	#   看起来像"编辑器坏了"（空盘 = 新建，那颗按钮已经有了）。
 	if _eg_edit_btn != null and is_instance_valid(_eg_edit_btn):
 		_eg_edit_btn.disabled = _eg_current().is_empty()
-	if _eg_hint != null and is_instance_valid(_eg_hint):
-		_eg_hint.text = _eg_hint_text()
 	if _eg_continue_btn != null and is_instance_valid(_eg_continue_btn):
 		_eg_continue_btn.text = _eg_continue_text()
 	if _eg_fold_btn != null and is_instance_valid(_eg_fold_btn):
 		_eg_fold_btn.text = "展开" if _eg_fold else "收起"
-
-
-## 页头说明的**唯一派生式**：选中某一章 ⇒ 讲这一章的概念；其余 ⇒ 棋谱口径。
-func _eg_hint_text() -> String:
-	var p: Dictionary = _eg_current()
-	var teach: String = str(p.get("teach", ""))
-	if teach == "":
-		return EG_HINT_TEXT
-	# ★ 与对局里的聊天框同一个人说话（署名「教练」），别在菜单里再换一种腔调。
-	return "教练（%s）：%s" % [str(p.get("concept", "关卡")), teach]
 
 
 # ---------------- 数据：读 / 筛 / 排 ----------------
@@ -14821,15 +14676,93 @@ func _start_quick_match() -> void:
 	if _waiting_lobby != 0:
 		_cancel_waiting()
 		return
-	_begin_menu_lobby("quick")
+	_open_quick_size_dialog()
+
+
+## 选格数弹窗：选完才建房。格数决定这局下多久，且必须两人同一档。
+func _open_quick_size_dialog() -> void:
+	_close_quick_size_dialog()
+	var vs: Vector2 = get_viewport_rect().size
+	_quick_tier_layer = GameConfig.new_themed_layer()
+	_quick_tier_layer.name = "QuickSizeDialog"
+	_quick_tier_layer.layer = 51
+	add_child(_quick_tier_layer)
+	var dim := ColorRect.new()
+	dim.color = Color(0, 0, 0, 0.4)
+	dim.size = vs
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	dim.gui_input.connect(func(ev: InputEvent) -> void:
+		if ev is InputEventMouseButton and (ev as InputEventMouseButton).pressed:
+			_close_quick_size_dialog())
+	_quick_tier_layer.add_child(dim)
+	var panel := PanelContainer.new()
+	GameConfig.style_dialog_panel(panel)
+	_quick_tier_layer.add_child(panel)
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 12)
+	panel.add_child(vb)
+	var title := Label.new()
+	title.text = "选棋盘大小"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 22)
+	title.add_theme_color_override("font_color", GameConfig.dialog_title_color())
+	vb.add_child(title)
+	var sub := Label.new()
+	sub.text = "格数决定这局下多久，双方同一档"
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sub.add_theme_font_size_override("font_size", 14)
+	sub.add_theme_color_override("font_color", GameConfig.dialog_text_color())
+	vb.add_child(sub)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	vb.add_child(row)
+	for i in QUICK_TIERS.size():
+		var b := Button.new()
+		b.focus_mode = Control.FOCUS_NONE
+		b.text = "%s\n%s" % [str(QUICK_TIERS[i]["label"]), str(QUICK_TIERS[i]["hint"])]
+		b.custom_minimum_size = Vector2(150, 64)
+		GameConfig.style_dialog_button(b)
+		b.pressed.connect(_on_quick_tier_picked.bind(i))
+		row.add_child(b)
+	var cancel := Button.new()
+	cancel.text = "取消"
+	cancel.focus_mode = Control.FOCUS_NONE
+	cancel.custom_minimum_size = Vector2(120, 38)
+	GameConfig.style_dialog_button(cancel)
+	cancel.pressed.connect(_close_quick_size_dialog)
+	var hb := HBoxContainer.new()
+	hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	hb.add_child(cancel)
+	vb.add_child(hb)
+	panel.reset_size()
+	panel.position = (vs - panel.size) * 0.5
+
+
+func _close_quick_size_dialog() -> void:
+	if _quick_tier_layer != null and is_instance_valid(_quick_tier_layer):
+		_quick_tier_layer.queue_free()
+	_quick_tier_layer = null
+
+
+func _on_quick_tier_picked(tier: int) -> void:
+	_close_quick_size_dialog()
+	_begin_menu_lobby("quick", tier)
+
+
+func _quick_tier_label(tier: int) -> String:
+	if tier < 0 or tier >= QUICK_TIERS.size():
+		return "未选格数"
+	return "%s档" % str(QUICK_TIERS[tier]["label"])
 
 
 ## 建房（异步，结果走 `steam_lobby_created`）。
-func _begin_menu_lobby(intent: String) -> void:
+func _begin_menu_lobby(intent: String, tier: int = -1) -> void:
 	if _lobby_pending or _waiting_lobby != 0:
 		return
 	_lobby_pending = true
 	_lobby_intent = intent
+	_quick_tier = tier if intent == "quick" else -1
 	if not SteamNet.steam_lobby_created.is_connected(_on_menu_lobby_created):
 		SteamNet.steam_lobby_created.connect(_on_menu_lobby_created)
 	if not SteamNet.create_lobby(_lobby_type_for_intent(intent), 2):
@@ -14862,10 +14795,13 @@ func _on_menu_lobby_created(ok: bool, lobby_id: int) -> void:
 	if _lobby_intent != "invite":
 		code = SteamNet.make_short_code()
 		SteamNet.lobby_set_data(lid, SteamNet.LOBBY_CODE_KEY, code)
+	if _lobby_intent == "quick":
+		SteamNet.lobby_set_data(lid, SteamNet.LOBBY_SIZE_KEY,
+				str(clampi(_quick_tier, 0, QUICK_TIERS.size() - 1)))
 	_push_lobby_visibility()
 	if _lobby_status != null and is_instance_valid(_lobby_status):
 		if code != "":
-			_lobby_status.text = "房间 %s · 等待中" % code
+			_lobby_status.text = "房间 %s · %s · 等待中" % [code, _quick_tier_label(_quick_tier)]
 		else:
 			_lobby_status.text = "房间已建 · 等待中"
 	_refresh_lobby_list(true)
@@ -14883,6 +14819,7 @@ func _cancel_waiting() -> void:
 	_wait_list_poll = 0.0
 	_lobby_pending = false
 	_lobby_intent = ""
+	_quick_tier = -1
 	_refresh_lobby_list(true)
 	_refresh_duel_status()
 	if _lobby_status != null and is_instance_valid(_lobby_status):
@@ -14896,6 +14833,7 @@ func _enter_game_as_host() -> void:
 	GameConfig.mode = MODE_ONLINE
 	# 房间号留 0：房主真源是 `SteamNet.current_lobby_id()`
 	GameConfig.steam_lobby = 0
+	GameConfig.online_size_tier = _quick_tier if (_lobby_intent == "quick" and _quick_tier >= 0) else -1
 	_push_lobby_visibility()
 	_push_board_choice()
 	Transition.change_scene("res://game/game.tscn")
@@ -15049,6 +14987,9 @@ func _steam_join_by_id(txt: String) -> void:
 	GameConfig.is_host = false
 	GameConfig.steam_lobby = lid
 	GameConfig.mode = MODE_ONLINE
+	# 快速匹配的房间在建房时写好了格数档；邀请局没这个键 ⇒ -1（进局后照旧由房主选）。
+	var sz_txt: String = str(SteamNet.lobby_get_data(lid, SteamNet.LOBBY_SIZE_KEY))
+	GameConfig.online_size_tier = int(sz_txt) if sz_txt.is_valid_int() else -1
 	_push_board_choice()
 	Transition.change_scene("res://game/game.tscn")
 

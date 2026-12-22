@@ -122,13 +122,8 @@ extends Node2D
 ## 图模式下**网格线**的加粗倍数（面模式线宽 × 它）。
 ## 面模式里线是"砖缝"（压在棋子边上即可），图模式里线是**棋盘本身**（落子点两两连线）⇒ 略粗一点更立得住。
 @export_range(1.0, 3.0, 0.05) var graph_grid_width_scale: float = 1.2
-## 图模式圆棋子的**直径系数**：直径 = 全盘**最近落子点间距** × 它（1.0 ⇒ 最密的那一对正好相切）。
-## ★ 与面模式的 `stone_scale` 是**两个量纲**：那个是"相对本格内切半径"（每格大小不同），
-##   这个是"相对最近落子点间距"（全盘一个数）。混用会让同一个旋钮在两套画法里各自跑偏。
-## ★ 图模式要的是**等大圆子** ⇒ 全盘只认这一个基准，不按格、不按盘型分档（立方体盘也一样）。
-## ★ 上限给到 1.60：Penrose 的落子点间距不匀（标准盘实测 54.6~88.4px，差 1.6 倍），
-##   按"最近间距"取 1.0 时疏处空隙很大（实测最大 34px）；实测 1.35 左右观感最接近经典棋子。
-@export_range(0.30, 1.60, 0.01) var graph_stone_scale: float = 1.0
+## 圆纹样圆棋子的**半径系数**：半径 = 最近落子点间距 / 2 × 它（全盘等大；1.0 = 最近两点恰好相切）。
+@export_range(0.30, 1.00, 0.01) var graph_stone_scale: float = 1.0
 ## 终局**领地归属标记**的半径系数（图模式的圆点；面模式走瓷砖花纹，不看它）：
 ## 圆点半径 = 图模式棋子半径 × 它（下限 2px 保证可见）。
 ## ★ 2026-10-20 用户口令「终局领地描边改为落子点中心圆形标记，瓷砖模式也这么改」：
@@ -341,6 +336,23 @@ var _min_tile_r := 0.0                  # 全盘最小内切半径 → 统一棋
 ## ★ 绝不能挪进 `_draw()`：`_fill_tile_glazed()` 每帧被每块砖调一次，现算就是 O(n²)。
 var _board_center: Vector2 = Vector2.ZERO
 var _board_r_max: float = 0.0
+## 全盘最近两落子点的间距（圆纹样等大棋子的半径基准：半径 = 它 / 2 × graph_stone_scale）。
+var _min_center_gap: float = 0.0
+## 全盘瓷砖填充的静态缓存：整盘砖面（底色 + 浮雕面 / 逐顶点渐变）一次三角化烘成
+## **一份三角形批次**，每帧一次 `canvas_item_add_triangle_array` 重放。
+## 旧做法每帧逐砖 `draw_colored_polygon` = 2N 个多边形每帧都让引擎重新三角化。
+## 失效判据：几何版本（`_compute_tile_metrics` / `_rebuild_edge_map` 自增）+ `_gfx_signature()`。
+var _gfx_geom_ver: int = 0
+var _gfx_cache_ver: int = -1
+var _gfx_cache_sig: PackedFloat32Array = PackedFloat32Array()
+var _gfx_batch_idx: PackedInt32Array = PackedInt32Array()
+var _gfx_batch_pts: PackedVector2Array = PackedVector2Array()
+var _gfx_batch_cols: PackedColorArray = PackedColorArray()
+var _gfx_grid_pts: PackedVector2Array = PackedVector2Array()
+## 棋盘「盘」的面（投影层 / 厚度 / 盘面）烘成的三角形批次（`BoardPanel.bake_body`）。
+var _panel_geom_ver: int = 0
+var _panel_mesh_sig: PackedFloat32Array = PackedFloat32Array()
+var _panel_mesh: Dictionary = {}
 ## 棋子价值装饰的**每帧缓存**：`tile_id → {"n": 块点数, "lib": 气}`。
 ## 一次 `_draw()` 只按 visited 扫一遍全盘（O(n)），绝不对每颗子各调一次 `get_group()`
 ## —— 大盘一块连成 300 子时会退化成 O(n²)。
@@ -1054,10 +1066,15 @@ func _ready():
 		ai_tgn.host = self
 		_sync_komi_to_engine()
 		# ★ 抢跑：只热权重（与盘无关）。GUI 下盘可能晚建，拓扑由 `choose_move_async` 惰性等盘。
-		ai_tgn.prewarm()
+		# ★ 本地/人机：定盘那一帧要重建盘 + 首次烘底图 + 弹开始横幅，后台 ORT 建会话抢核叠在
+		#   那一帧上就是「弹横幅卡一下」⇒ 预热等那一帧画完再起。
+		if _local_pick_enabled():
+			_prewarm_tgn_after_pick.call_deferred()
+		else:
+			ai_tgn.prewarm()
 		if "--tgntest" in _args:
-			print("[tgntest] 引擎已建：n=%d 权重=%s" % [
-				adjacency.size(), "✓" if ai_tgn._weights_ready() else "✗"])
+			var w_st: String = "✓" if ai_tgn._weights_ready() else ("…" if ai_tgn._load_state == 1 else "✗")
+			print("[tgntest] 引擎已建：n=%d 权重=%s" % [adjacency.size(), w_st])
 	# ⚰️ 2026-10-13 修一个**我自己刚犯的** bug（删 Ludii 留下的孤儿语句）：
 	#   这里原有 `if game_mode == LUDII and not _start_ludii_bridge(secs):` 以及缩进一层的
 	#   `return`。删桥时我把 `if` 那一行删掉了、**把 `return` 留下了** ⇒ 它变成了上面
@@ -1154,9 +1171,9 @@ func _ready():
 		if not _enter_replay and not _edit_mode:
 			_show_start_banner()
 		if game_mode == VS_AI and current_player == AI_COLOR and _replay == null:
-			# AI 先行：把起手推到横幅淡入+停留之后；没弹横幅（自检/联机关了）就走老路径立即起手。
+			# AI 先行：把起手推到横幅完全收起之后；没弹横幅（自检/联机关了）就走老路径立即起手。
 			if _start_banner_allowed():
-				_start_ai_turn_after_banner(start_banner_fade + start_banner_hold)
+				_start_ai_turn_after_banner(start_banner_fade * 2.0 + start_banner_hold)
 			else:
 				_start_ai_turn()
 	# 调试：命令行带 --screenshot 时截图保存后退出
@@ -10860,6 +10877,12 @@ func _compute_tile_metrics() -> void:
 	_board_r_max = 0.0
 	for i in range(tile_centers.size()):
 		_board_r_max = maxf(_board_r_max, tile_centers[i].distance_to(_board_center))
+	_min_center_gap = INF
+	for i in range(tile_centers.size()):
+		for j in range(i + 1, tile_centers.size()):
+			_min_center_gap = minf(_min_center_gap, tile_centers[i].distance_squared_to(tile_centers[j]))
+	_min_center_gap = 0.0 if is_inf(_min_center_gap) else sqrt(_min_center_gap)
+	_gfx_geom_ver += 1
 	# 盘的多边形与 tile_centers **同生命周期**（都由顶点像素坐标派生）——
 	# ★ 但**不在这里**算：爱因斯坦盘的盘边要读 `_edge_neighbor`，而它在 `_adapt_to_screen()`
 	#   里排在本函数**之后**。调用方 `_adapt_to_screen()` 会在 `_rebuild_edge_map()` 之后
@@ -10888,6 +10911,7 @@ func _rebuild_edge_map() -> void:
 					nb = j
 					break
 			_edge_neighbor[key] = nb
+	_gfx_geom_ver += 1
 
 ## 统一棋子像素半径：以全盘最小内切圆为基准（瘦菱形约束最紧）
 ## 立方体盘用 cube_stone_scale（略小），保证棋子视觉上明确落在格子内部。
@@ -15413,8 +15437,15 @@ func _start_ai_turn():
 		return
 	is_ai_thinking = true
 	_update_hud()  # 立即刷新回合文案（2026-11-08 起不再有「思考中」那一条）
-	# 稍微停顿一下再思考，让玩家看清刚才那手（0.12s：既能看清，又不至于在每手固定加一段可感延迟）
+	# ① 停顿看清刚才那手；② **等落子/提子动画放完再开始思考**（用户 2026-12-20 提法）：
+	#    动画期间主线程每帧重绘，叠上后台推理就是每手一次掉帧；思考时画面静止，稍晚点看不出。
+	#    2 秒兜底：动画表异常残留（截图冻结等）时不能让 AI 永远卡在思考态。
 	await get_tree().create_timer(0.12).timeout
+	var t_anim0 := Time.get_ticks_msec()
+	while not game_over and not _anim_freeze and current_player == AI_COLOR \
+			and (not _place_anims.is_empty() or not _capture_anims.is_empty()) \
+			and Time.get_ticks_msec() - t_anim0 < 2000:
+		await get_tree().process_frame
 	if game_over or current_player != AI_COLOR:
 		# 等待期间被重置/终局：必须自己把思考态收回，否则 `is_ai_thinking` 一直为 true
 		# ⇒ 输入闸把玩家点击全吞、`can_undo()` 恒假（重置靠 reset_game 清标记，终局路径没人清）
@@ -15766,8 +15797,7 @@ func _eg_strict_arm() -> void:
 ##   聊天记录本来就在左抽屉里、能往上翻、字号与折行都是排过的 ⇒ 直接借用。
 ## ★ 走 `_chat_lines` 这个**显示真源**（不手拼 Label）：所以往上翻、抽屉收起弹气泡、
 ##   禁言开关这些既有行为全都自动成立。
-## ★ 署名固定「教练」而不是借 slot 0/1：那两位是"你 / 对手"，教程关里没有对手在说话
-##   （借 slot 1 会印成"磐石：..."，玩家以为对面 AI 在讲课，反而更怪）。
+## 署名用 AI 档名（磐石 / 疾风 / 流水 / 天工）—— 别再叫「教练」。
 func _tutorial_say(lines: Array) -> void:
 	if lines.is_empty():
 		return
@@ -15781,7 +15811,7 @@ func _tutorial_say(lines: Array) -> void:
 		var t: String = _sanitize_chat(str(raw))
 		if t == "":
 			continue
-		_chat_lines.append("教练：%s" % t)
+		_chat_lines.append("%s：%s" % [_ai_opponent_label(), t])
 		said += 1
 	while _chat_lines.size() > CHAT_LOG_MAX:
 		_chat_lines.pop_front()
@@ -15853,17 +15883,12 @@ func _endgame_finish() -> void:
 	var teach: String = str(_endgame.get("teach", ""))
 	if _eg_tutorial:
 		details.append("关卡：%s ｜ %s" % [str(_endgame.get("name", "")), EndGame.describe(_endgame)])
-		var ch: Dictionary = Lore.for_level(str(_endgame.get("id", "")))
-		if not ch.is_empty():
-			details.append("%s · 第 %d 章 %s" % [
-				Lore.TITLE, int(ch.get("no", 0)), str(ch.get("title", ""))])
 	else:
 		details.append("题目：%s" % EndGame.describe(_endgame))
 	details.append("结果：%s，已下 %d 手" % [
 		("目标已提净" if alive <= 0 else "目标剩余 %d 子" % alive), _eg_plies])
 	if _eg_tutorial and teach != "":
-		# ★ 口语、带署名：与聊天框里那两句同一个人说话（原来写「概念 · 气：...」像说明书）。
-		details.append("教练：%s" % teach)
+		details.append("%s：%s" % [_ai_opponent_label(), teach])
 	var head: String = "死活题达成" if win else "死活题未达成"
 	if _eg_tutorial:
 		head = ("过关 · %s" if win else "未过关 · %s") % (concept if concept != "" else "教程关")
@@ -16228,7 +16253,7 @@ func _build_edit_panel() -> void:
 	_edit_style_edit(_edit_concept)
 	vb.add_child(_edit_concept)
 
-	vb.add_child(_edit_label("讲解（进关横幅 + 结算各一次）"))
+	vb.add_child(_edit_label("讲解（过关时 AI 说一句）"))
 	_edit_teach = TextEdit.new()
 	_edit_teach.text = str(_edit_source.get("teach", ""))
 	_edit_teach.custom_minimum_size = Vector2(284, 62)
@@ -16236,7 +16261,7 @@ func _build_edit_panel() -> void:
 	_edit_style_edit(_edit_teach)
 	vb.add_child(_edit_teach)
 
-	vb.add_child(_edit_label("台词（每行一句，进关时由「教练」说）"))
+	vb.add_child(_edit_label("台词（每行一句，进关时由 AI 说）"))
 	_edit_talk = TextEdit.new()
 	var talk0: Array = _edit_source.get("talk", []) as Array
 	var tb := PackedStringArray()
@@ -16919,6 +16944,9 @@ var _taunt_err: String = ""
 ## 台词总闸（运行期可调）。false ⇒ 整局一句不说，且**不抽池子**（连 `pick()` 都不调，
 ## 免得"关掉了但随机数序列还在走"这种查不出来的差异）。
 @export var taunt_enabled: bool = true
+## AI 主动发言（2026-12-21 用户：「AI聊天太话痨了，让它别主动发言」）⇒ 默认关。
+## 玩家主动搭话仍有回应（`_ai_reply()`），这条只管它自顾自说话。
+@export var taunt_proactive: bool = false
 
 # ---- 打字停顿（2026-11-03，用户口令「AI 对话回复的太快了，不像真人，
 #      加一个停顿进去，按回复的字数设置停顿时间，模拟真人打字的速度」）----
@@ -19216,7 +19244,7 @@ func _taunt_ctx(mover: int) -> Dictionary:
 ## ★ 只写状态不自己画：显示由 `_update_hud()`（全文）与 `_draw_identity_slot()`（截断版）读，
 ##   与 `_play_emote()` 同一个结构 —— "说"和"画"分开，将来换显示位置改一处。
 func _maybe_taunt(mover: int) -> void:
-	if not taunt_enabled:
+	if not taunt_enabled or not taunt_proactive:
 		return
 	# 复盘态：盘面是"重放的过去"，AI 突然点评一句会与游标自相矛盾（同左抽屉在复盘态收起那条理由）。
 	if game_over or _replay != null:
@@ -20305,7 +20333,16 @@ func _clear_start_banner() -> void:
 		_start_banner_layer.queue_free()
 	_start_banner_layer = null
 
-## AI 起手推迟到横幅淡出前（玩家先看清"谁先行"）。
+## 天工预热推迟到定盘那一帧之后（见 `_ready()` 里的调用点）。第一手 AI 若来得早，
+## `choose_move_async()` 自己按 0.1s 轮询等载入完成。
+func _prewarm_tgn_after_pick() -> void:
+	await get_tree().process_frame
+	if ai_tgn != null:
+		ai_tgn.prewarm()
+
+## AI 起手推迟到横幅**完全收起之后**（淡入 + 停留 + 淡出；玩家先看清"谁先行"）。
+## ★ 不能只等到淡出开始（`fade + hold`）：AI 的思考 + 首手落子动画正好落在淡出那 0.28s 上，
+##   横幅消失那一瞬掉帧（2026-12-20 用户报）。
 ## ★ 用**独立协程**而不是在 `_ready()` 里 `await`：`_ready()` 后半段还有全部自检分派，
 ##   在里面 await 会把它们一起挂起（铁律 §96：exit=0 不等于跑到了）。
 func _start_ai_turn_after_banner(delay: float) -> void:
@@ -20965,6 +21002,7 @@ func _rebuild_panel_derived() -> void:
 	_panel_thick_cached = board_panel_thickness
 	_panel_shadow = BoardPanel.shadow_shapes(_panel_poly, board_panel_thickness)
 	_panel_bevel = BoardPanel.bevel_ring(_panel_poly)
+	_panel_geom_ver += 1
 
 
 ## 画棋盘「盘」—— 一块**托住棋盘的实体板**（面模式与图模式共用这一个函数，
@@ -20990,9 +21028,16 @@ func _draw_board_panel() -> void:
 	# 与木盘面不是同一材质 ⇒ 盘边读作"另贴上去的一条深边"。同一材质压暗才读成木盘厚度。
 	var edge: Color = face.darkened(0.42)
 	edge.a = 1.0
+	# ①~③ 面（投影 / 厚度 / 盘面）烘成一份三角形批次：每帧 5 个大多边形各重新三角化是掉帧源
+	var msig := PackedFloat32Array([face.r, face.g, face.b, face.a, board_panel_shadow,
+		board_panel_thickness, float(_panel_geom_ver)])
+	if _panel_mesh.is_empty() or _panel_mesh_sig != msig:
+		_panel_mesh_sig = msig
+		_panel_mesh = BoardPanel.bake_body(_panel_poly, face, board_panel_thickness,
+			_panel_shadow, board_panel_shadow)
 	BoardPanel.draw(self, _panel_poly, face,
 		board_panel_thickness, edge, maxf(line_width * 0.9, 1.2),
-		_panel_shadow, _panel_bevel, board_panel_shadow, board_panel_bevel)
+		_panel_shadow, _panel_bevel, board_panel_shadow, board_panel_bevel, _panel_mesh)
 
 
 func _draw():
@@ -21016,10 +21061,12 @@ func _draw():
 	# 棋子/眼的装饰缓存：一次 `_draw()` 扫一遍全盘（O(n)），绝不对每颗子各算一次块。
 	_rebuild_stone_deco_cache()
 
-	# 绘制瓷砖（底色 + 浮雕砖 / 釉面，`_fill_tile_glazed` 是唯一实现）
+	# 绘制瓷砖填充（整盘一份三角形批次，见 `_gfx_draw_tiles`）
 	# ★ 向日葵盘例外：按菱形档位分 4 档明暗（`_tile_draw_color`），其余盘仍是一块色。
+	_gfx_ensure_cache()
+	_gfx_draw_tiles()
+	# 砖面上的叠加件（砖角碎片 / 单眼标记）：砖互不重叠 ⇒ 全部底色画完再逐砖叠等价
 	for i in range(tiles.size()):
-		_fill_tile_glazed(_tile_points_for_draw(i), _tile_draw_color(i), i)
 		_draw_tile_chips(i, _tile_draw_color(i))
 		if board.get(i, Stone.EMPTY) == Stone.EMPTY:
 			_draw_eye_mark(i)
@@ -21141,6 +21188,8 @@ func _draw():
 		if ob != Vector2.ZERO:
 			var wb: Color = _side_color_for(cb)
 			for q in _block_side_walls(i, ob):
+				if absf((Vector2(q[1]) - Vector2(q[0])).cross(Vector2(q[3]) - Vector2(q[0]))) < 0.01:
+					continue
 				draw_colored_polygon(PackedVector2Array([q[0], q[1], q[2], q[3]]), wb)
 		_draw_tile_fill(i, cb, ob)
 		_draw_stone_deco(i, cb, ob)
@@ -21173,29 +21222,19 @@ func _draw():
 ##     · 图模式：棋子是**圆**，必须压在网格线**之上**（否则线从棋子面上穿过，像被切开）。
 ##   塞进一个函数 = 每次改动都要同时维持两条互相矛盾的约束。分开之后面模式那段**一行不动**
 ##   ⇒「关掉时逐像素不变」是结构性的，不靠运气。
-## ★ 几何真源仍然各只有一份：网格走 `_graph_edge_segments()`（中心对 + `adjacency`，按 tile 对去重）、
+## ★ 几何真源仍然各只有一份：网格走 `_graph_grid_points()`（中心对 + `adjacency`，按 tile 对去重）、
 ##   棋子"该不该画/画成什么色/离位多少"全走 `_stone_paint()`、圆心走 `tile_centers`、
-##   半径走 `_graph_stone_r(gap)`（`gap` 由 ① 那一次遍历给出）—— 本函数**不另算任何几何**。
+##   半径走 `_round_stone_r()`（基准 `_min_center_gap` 在 `_compute_tile_metrics()` 算好）。
+## ★ 底图（釉面砖 + 图连接）走 `_gfx_*` 缓存：整盘砖面已烘成一份三角形批次，每帧只提交一次。
 func _draw_graph_mode() -> void:
 	draw_rect(Rect2(Vector2.ZERO, get_viewport_rect().size), background_color)
-	# 棋盘「盘」：与面模式**同一块板、同一套配色**（图模式没有瓷砖面，盘是唯一的大面积底色
-	# ⇒ 网格线与白/黑棋子的对比全部落在它身上）
+	# 棋盘「盘」与釉面砖块（不画砖缝与砖角碎片，只保留图连接）
 	_draw_board_panel()
-	# ① 网格 = **落子点两两连线**：每个落子点（`tile_centers`）连到它所有**邻格**的中心
-	#   （邻接真源 = `adjacency`，与判气/提子/AI 用的是同一份 —— 换棋盘关系这批线自动跟着变）。
-	#   面模式那条"同色相邻棋子的共享边不画"是给整块染色用的，图模式棋子是圆的 ⇒ 网格必须完整。
-	# ★ 这一次遍历同时得到 `gap` = 全盘**最近落子点间距**，它是图模式棋子直径的唯一基准。
-	#   在这里顺带算而不是另起一个函数：网格线与 `gap` 必须**同一批线段**（否则就是两个"最近间距"）。
-	var segs: Array = _graph_edge_segments()
-	var gap: float = INF
-	for s in segs:
-		var a: Vector2 = s[0]
-		var b: Vector2 = s[1]
-		var d2: float = a.distance_squared_to(b)
-		if d2 < gap:
-			gap = d2
-		draw_line(a, b, line_color, line_width * graph_grid_width_scale)
-	gap = 0.0 if is_inf(gap) else sqrt(gap)
+	_gfx_ensure_cache()
+	_gfx_draw_tiles()
+	# ① 图连接：落子点两两连线（在砖面之上）
+	if not _gfx_grid_pts.is_empty():
+		draw_multiline(_gfx_grid_pts, line_color, line_width * graph_grid_width_scale)
 	# ② 星位点（立方体盘）：压在网格线上、棋子之下
 	var star_tiles: Array[int] = _cube_star_tiles
 	if _is_cube and star_tiles.size() > 0 and _min_tile_r > 0.0:
@@ -21204,66 +21243,56 @@ func _draw_graph_mode() -> void:
 		for t in star_tiles:
 			if t >= 0 and t < tile_centers.size():
 				draw_circle(tile_centers[t], star_r, star_col)
-	# ④ 终局领地标记（空区归属；那些格上本来就没有棋子）—— 图模式没有瓷砖面，
-	#   走圆点 + 同色邻点连线（`_draw_terr_marks()`）；面模式走瓷砖花纹（`_draw_terr_motifs()`）。
+	# ④ 终局领地标记（空区归属；那些格上本来就没有棋子）—— 圆点 + 同色邻点连线
 	if game_over and _terr_mark.size() > 0:
-		_draw_terr_marks(_graph_stone_r(gap))
-	# 棋子直径**全盘一个数**（`_graph_stone_r(gap)`，理由见那个函数）—— 不看本格大小。
-	# ⑤ 落定的棋子（layer 0）。层号语义与面模式**同一个真源** `_stone_paint()`
-	#   ⇒「下落的那一手要压在旧棋子上」这条行为由同一套判据覆盖，不是两套。
+		_draw_terr_marks(_round_stone_r())
+	# ⑤ 落定的棋子（layer 0）+ ⑦ 离位棋子（layer 1）**一次遍历**分拣：
+	#   旧写法两轮都整盘调 `_stone_paint(i)`（每格一个字典）；没有动画时更直接读 `board`
+	#   画静止子，不建字典。离位的那几个索引留到 ⑥ 之后画（层间位置不能变）。
+	var rm: float = _round_stone_r()
+	var anims_on: bool = not _place_anims.is_empty() or not _capture_anims.is_empty()
+	var layer1: Array[int] = []
 	for i in range(tiles.size()):
-		var p0: Dictionary = _stone_paint(i)
-		if not p0["draw"] or int(p0["layer"]) != 0:
-			continue
-		var c0: Color = p0["col"]
-		var o0: Vector2 = p0["off"]
-		_draw_round_stone(tile_centers[i] + o0, c0, _graph_stone_r(gap))
+		if anims_on:
+			var p0: Dictionary = _stone_paint(i)
+			if not p0["draw"]:
+				continue
+			if int(p0["layer"]) == 1:
+				layer1.append(i)
+				continue
+			_draw_round_stone(tile_centers[i] + (p0["off"] as Vector2), p0["col"], rm)
+		elif int(board.get(i, Stone.EMPTY)) != Stone.EMPTY:
+			var c0: Color = piece_color_black if board[i] == Stone.BLACK else piece_color_white
+			_draw_round_stone(tile_centers[i], c0, rm)
 	# ⑥ 上一步落子提示：圆棋子中心的小点。
-	#   ★ 位置与面模式**同一个层间位置**（落定棋子之后、离位棋子之前）：
-	#     落在 ⑤ 之后才不会被刚画的那颗棋子盖掉；而"正在下落的那一手"抬离了本格，
-	#     格中心是空的 ⇒ 再画 ⑦ 也不会把它压没（与面模式的相对次序一致）。
 	if _last_move != -1 and _last_move < tiles.size() and board[_last_move] != Stone.EMPTY:
 		var pm: Dictionary = _stone_paint(_last_move)
 		if pm["draw"]:
 			var cm: Color = pm["col"]
 			var om: Vector2 = pm["off"]
 			var dot_col: Color = GameConfig.last_move_dot_color(cm)
-			var rm: float = _graph_stone_r(gap)
 			draw_circle(tile_centers[_last_move] + om, maxf(rm * 0.30, 2.5), dot_col)
 	# ⑦ **离位**的棋子（layer 1：下落中的那一手 + 飞向收子区的提子）—— 最后画，压在所有盘面标记之上
-	for i in range(tiles.size()):
+	for i in layer1:
 		var p1: Dictionary = _stone_paint(i)
-		if not p1["draw"] or int(p1["layer"]) != 1:
+		if not p1["draw"]:
 			continue
-		var c1: Color = p1["col"]
-		var o1: Vector2 = p1["off"]
-		_draw_round_stone(tile_centers[i] + o1, c1,
-			_graph_stone_r(gap) * float(p1.get("scale", 1.0)))
-	# ⑧ 悬浮预览：同样是**圆**（面模式那块"带侧壁的板"属于整块染色那套表达）
-	_draw_graph_hover(gap)
+		_draw_round_stone(tile_centers[i] + (p1["off"] as Vector2), p1["col"],
+			rm * float(p1.get("scale", 1.0)))
+	# ⑧ 悬浮预览：同样是圆
+	_draw_graph_hover()
 	# ⑨ 提子收子区
 	_draw_capture_trays()
 	# ⑩ 屏幕边框（与面模式同一句）
 	draw_rect(Rect2(Vector2.ZERO, get_viewport_rect().size), Color(0, 0, 0, 0.3), false, 3.0)
 
 
-## 图模式圆棋子的**半径** —— 全盘一个数：`最近落子点间距 / 2 × graph_stone_scale`。
-##
-## ★ **与格无关**（所以没有 `i` 参数）：面模式那颗 `stone_scale` 的口径是"相对本格内切半径"，
-##   每格都不同 ⇒ 同一盘里一颗大一颗小；图模式要的是经典棋盘那种观感：**棋子等大**。
-## ★ 基准为什么取「最近落子点间距」而不是内切半径：
-##   棋盘本身就是落子点连线（见 `_draw_graph_mode()` ①），所以两个落子点之间能摆下的最大圆
-##   = 间距的一半。取全盘**最近**的那一对当基准 ⇒ 每颗棋子都摆得下、**永不互相压住**；
-##   取中位数/最大内切半径都会在密的地方糊成一片。
-## ★ 代价（已知、且是用户选的口径）：Penrose 里最近的相邻对总是瘦菱形那一侧，那里的间距
-##   明显小于其它方向 ⇒ 圆子看起来比「占满本格」小一圈，疏的地方缝隙更明显。
-##   想更满就拧 `graph_stone_scale`（>1 会开始出现互相压住）。
-## ★ `gap <= 0` = 网格没建起来（邻接空 / 屏太小）⇒ 返回 0，`_draw_round_stone()` 直接不画，
-##   而不是画出一堆负半径的怪东西。
-func _graph_stone_r(gap: float) -> float:
-	if gap <= 0.0:
+## 圆纹样棋子半径：全盘等大 = `_min_center_gap / 2 × graph_stone_scale`。
+## 任意两子圆心距 ≥ `_min_center_gap` ⇒ 半径取一半时最多相切，不会重叠。
+func _round_stone_r() -> float:
+	if _min_center_gap <= 0.0:
 		return 0.0
-	return gap * 0.5 * graph_stone_scale
+	return _min_center_gap * 0.5 * graph_stone_scale
 
 
 ## 领地归属标记的**唯一取色口径**：黑方领地 = 深色点、白方领地 = 白色点。
@@ -21372,7 +21401,7 @@ func _draw_terr_marks(stone_r: float) -> void:
 
 
 ## 图模式的**网格线**唯一真源：每个落子点（`tile_centers`）与它**相邻**落子点的连线，
-## 按 tile 对**去重**后返回 `[[起点中心, 终点中心], ...]`。
+## 按 tile 对**去重**后返回 `draw_multiline` 用的顶点对 `[a0, b0, a1, b1, ...]`。
 ##
 ## ★ 顶点 = 瓷砖中心、边 = `adjacency` 里的一条邻接关系 ⇒ 这张网格就是「落子点连线」本身。
 ##   它和面模式那套「瓷砖边」是两个**不同**的东西，别混：
@@ -21383,8 +21412,8 @@ func _draw_terr_marks(stone_r: float) -> void:
 ##   不去重每条内部线会画两遍 —— `line_color` 带 alpha（默认 0.68~0.70）叠加后内部线明显更深，
 ##   一眼就看得出"网格深浅不匀"。
 ## ★ 不依赖 `tiles` 的顶点环序（面模式那套要 `pts[k]` 与 `tvs[k]` 下标对齐），只依赖中心 + 邻接。
-func _graph_edge_segments() -> Array:
-	var out: Array = []
+func _graph_grid_points() -> PackedVector2Array:
+	var out := PackedVector2Array()
 	var seen := {}
 	var n_tiles: int = tile_centers.size()
 	for i in range(n_tiles):
@@ -21398,8 +21427,65 @@ func _graph_edge_segments() -> Array:
 			if seen.has(key):
 				continue
 			seen[key] = true
-			out.append([tile_centers[i], tile_centers[j]])
+			out.append(tile_centers[i])
+			out.append(tile_centers[j])
 	return out
+
+## 底图缓存的失效判据：几何版本号 + 这些会影响配色/内缩面的参数。
+func _gfx_signature() -> PackedFloat32Array:
+	return PackedFloat32Array([
+		tile_glaze, tile_bevel_inset, tile_bevel_lift, tile_bevel_shift, board_vignette,
+		nona_tile_shade_step, float(_is_nona),
+		board_tile_color.r, board_tile_color.g, board_tile_color.b, board_tile_color.a,
+		_min_tile_r, _min_center_gap, _board_r_max, float(tiles.size())])
+
+func _gfx_ensure_cache() -> void:
+	if _gfx_cache_ver != _gfx_geom_ver or _gfx_cache_sig != _gfx_signature():
+		_rebuild_gfx_cache()
+
+func _rebuild_gfx_cache() -> void:
+	_gfx_cache_ver = _gfx_geom_ver
+	_gfx_cache_sig = _gfx_signature()
+	_gfx_batch_idx = PackedInt32Array()
+	_gfx_batch_pts = PackedVector2Array()
+	_gfx_batch_cols = PackedColorArray()
+	for i in range(tiles.size()):
+		var spec: Dictionary = _tile_fill_spec(_tile_points_for_draw(i), _tile_draw_color(i), i)
+		if spec.is_empty():
+			continue
+		# 底板 +（浮雕面层 / 单层渐变）依次进同一份顶点色三角形批次；顺序 = 原逐砖画序
+		if spec.has("cols"):
+			_gfx_bake_face(spec["pts"], null, spec["cols"])
+		else:
+			_gfx_bake_face(spec["pts"], spec["base"], null)
+			if spec.has("face"):
+				_gfx_bake_face(spec["face"], spec["upper"], null)
+	_gfx_grid_pts = _graph_grid_points()
+
+## 把一个面三角化进整盘批次：`cols` 非空 = 逐顶点色（釉面渐变），否则用纯色 `col`。
+func _gfx_bake_face(pp: PackedVector2Array, col, cols) -> void:
+	var tri: PackedInt32Array = Geometry2D.triangulate_polygon(pp)
+	if tri.is_empty():
+		return
+	var base: int = _gfx_batch_pts.size()
+	for p in pp:
+		_gfx_batch_pts.push_back(p)
+	if cols != null:
+		for c in cols:
+			_gfx_batch_cols.push_back(c)
+	else:
+		var fc: Color = col
+		for _p in pp:
+			_gfx_batch_cols.push_back(fc)
+	for v in tri:
+		_gfx_batch_idx.push_back(base + int(v))
+
+## 整盘瓷砖填充：一次带索引的三角形数组提交（免去 2N 次逐多边形三角化）。
+func _gfx_draw_tiles() -> void:
+	if _gfx_batch_idx.is_empty():
+		return
+	RenderingServer.canvas_item_add_triangle_array(get_canvas_item(),
+		_gfx_batch_idx, _gfx_batch_pts, _gfx_batch_cols)
 
 
 ## 画一颗**带描边的圆** —— 图模式的圆棋子与**两套画法的领地标记**共用这一个实现。
@@ -21410,11 +21496,8 @@ func _draw_round_stone(c: Vector2, col: Color, r: float) -> void:
 	BoardPanel.round_stone(self, c, col, r)
 
 
-## 图模式的悬浮预览：一颗抬离盘面的圆棋子（抬离高度读 `_hover_preview_state()`，
-## 与面模式**同一个真源** —— 面模式用它的 `off` 抬整块砖，这里抬圆心）。
-## ★ `gap` 由 `_draw_graph_mode()` ① 那次遍历算好后传进来（棋子直径的唯一基准），
-##   这里**不许**自己再求一次最近间距 —— 那就是第二个"最近落子点间距"了。
-func _draw_graph_hover(gap: float) -> void:
+## 圆纹样的悬浮预览：抬离盘面的圆棋子，半径按本格内切半径。
+func _draw_graph_hover() -> void:
 	if not _hover_preview_visible():
 		return
 	if _hover_tile < 0 or _hover_tile >= tile_centers.size():
@@ -21423,7 +21506,7 @@ func _draw_graph_hover(gap: float) -> void:
 	var off_h: Vector2 = st["off"]
 	var c: Color = piece_color_black if current_player == Stone.BLACK else piece_color_white
 	c.a = st["alpha"]
-	_draw_round_stone(tile_centers[_hover_tile] + off_h, c, _graph_stone_r(gap))
+	_draw_round_stone(tile_centers[_hover_tile] + off_h, c, _round_stone_r())
 
 
 ## 绘制指定瓷砖的 4 个顶点位置
@@ -22468,20 +22551,21 @@ func _draw_tile_fill(i: int, col: Color, off: Vector2 = Vector2.ZERO) -> void:
 ## ★★ alpha **原样保留**：落子下落、提子升空整条动画都靠 `col.a` 渐显渐隐；
 ##   任何一处把 alpha 重算或钳位，砖内就会出现"半块亮、半块透明"的撕裂。
 ## ★ 早退阈值 0.001：`tile_glaze` 步长 0.005 ⇒ 0 档**严格**走旧的快路径。
+## ★ 拆成 spec（算）+ 批次（画）两步：砖面 spec 只算一次，整盘烘进 `_gfx_batch_*` 三角形批次。
 func _fill_tile_glazed(points: PackedVector2Array, col: Color, i: int = -1) -> void:
+	_draw_tile_fill_spec(_tile_fill_spec(points, col, i))
+
+func _tile_fill_spec(points: PackedVector2Array, col: Color, i: int = -1) -> Dictionary:
 	var base: Color = _vignette_tile_color(i, col)
 	if points.size() < 3:
 		# 顶点不足 3 个：引擎会报 `pointcount<3`，且这样的多边形一个像素都画不出来。
-		return
+		return {}
 	# 渐变釉面档
 	if tile_glaze > 0.001:
-		draw_polygon(points, _tile_glazed_colors(points, base))
-		return
+		return {"pts": points, "cols": _tile_glazed_colors(points, base)}
 	# 浮雕砖：两遍**硬边**填充。底层露出的宽窄不等的边 = 暗棱。
 	if tile_bevel_inset <= 0.001 or tile_bevel_lift <= 0.001 or _min_tile_r <= 0.0:
-		draw_colored_polygon(points, base)
-		return
-	draw_colored_polygon(points, base)
+		return {"pts": points, "base": base}
 	var c: Vector2 = Vector2.ZERO
 	for p in points:
 		c += p
@@ -22496,7 +22580,17 @@ func _fill_tile_glazed(points: PackedVector2Array, col: Color, i: int = -1) -> v
 		face.push_back(c + d * ((ln - inset) / maxf(ln, 0.001)) + shift)
 	var upper: Color = base.lightened(tile_bevel_lift)
 	upper.a = base.a                       # alpha 必须原样：渐显渐隐不能破
-	draw_colored_polygon(face, upper)
+	return {"pts": points, "base": base, "face": face, "upper": upper}
+
+func _draw_tile_fill_spec(spec: Dictionary) -> void:
+	if spec.is_empty():
+		return
+	if spec.has("cols"):
+		draw_polygon(spec["pts"], spec["cols"])
+		return
+	draw_colored_polygon(spec["pts"], spec["base"])
+	if spec.has("face"):
+		draw_colored_polygon(spec["face"], spec["upper"])
 
 
 ## 整盘**径向光照衰减**：`k = dist(砖心, 盘心) / r_max` ⇒ `col.darkened(board_vignette × k²)`。
@@ -23366,6 +23460,10 @@ func _draw_hover_preview() -> void:
 	# ① 侧壁：压暗的棋子色，不透明度 = `hover_side_alpha` × 顶面不透明度
 	var wall := _hover_side_color()
 	for q in _hover_side_walls():
+		# 竖直位移平行的那条边侧面面积为 0（自检⑧仍按全量边数数）—— 提交给引擎必报
+		# "Invalid polygon data" 并带回溯打印，每帧刷屏
+		if absf((Vector2(q[1]) - Vector2(q[0])).cross(Vector2(q[3]) - Vector2(q[0]))) < 0.01:
+			continue
 		draw_colored_polygon(PackedVector2Array([q[0], q[1], q[2], q[3]]), wall)
 	# ② 落点轮廓：侧壁底边那一圈加一道硬边，"会落到哪一格"不用眼力猜
 	# ★★ 2026-09-29（第二轮）用户报「**白子**预览时棋子仍能看到其后的棋盘边界」——
@@ -24842,8 +24940,15 @@ func _on_ready(color: int) -> void:
 	#   只在房主那侧进入的话，加入方会永远停在"准备"浮层上 —— 而且不报错
 	#   （它只是"再也没往下走"，日志里连一行拒绝都没有）。
 	# ★ 2026-11-03：双方准备齐后先进**格数档**（`sizing`），那一档只有房主能定（见 `_enter_size_tier`）。
+	# ★ 2026-12-21：快速匹配在建房前就选好了格数（写进房间数据 ⇒ 两端 `GameConfig.online_size_tier` 同值）
+	#   ⇒ 不再弹选档，直接进选盘。
 	if _ready_set.has(Stone.BLACK) and _ready_set.has(Stone.WHITE):
-		_enter_size_tier()
+		if GameConfig.online_size_tier >= 0:
+			_sized_tier = clampi(GameConfig.online_size_tier, 0, SIZE_TIERS.size() - 1)
+			_clear_size_tier_overlay()
+			_enter_board_pick()
+		else:
+			_enter_size_tier()
 
 ## 房主：双方已选完 → 抽签 + 定执白方 + 换盘 + 下发 + 开局。
 ## ★ 顺序是**语义**：先把盘换掉（`_apply_net_board`）再 `_send_init()` —— 加入方的
@@ -26544,7 +26649,7 @@ func _local_apply_pick() -> void:
 	if game_mode == VS_AI and current_player == AI_COLOR and _replay == null \
 			and not GameConfig.is_automated_run():
 		if _start_banner_allowed():
-			_start_ai_turn_after_banner(start_banner_fade + start_banner_hold)
+			_start_ai_turn_after_banner(start_banner_fade * 2.0 + start_banner_hold)
 		else:
 			_start_ai_turn()
 	var o: Dictionary = MenuModel.board_option_at(opt)
@@ -32980,41 +33085,40 @@ func _taunt_self_test() -> void:
 			not brace_left and saw_delta,
 			"残留占位符=%s｜见过 20=%s" % [str(brace_left), str(saw_delta)]])
 
-	# ---- ⑩ 主动台词走**真实入口** `_maybe_taunt()`，并真的进聊天记录 ----
-	#   ★ 判据必须走 `_maybe_taunt()` 而不是直接调 `Taunt`：直接调的话，
-	#     "忘了在 `place_stone()` 里接线"这种最常见的失效完全量不到（§127 量真实入口）。
-	#   ★ 必须成对：只测"关闸不写"会让"恒不写"（= 根本没接线）绿过去。
-	#   ★ 显式指定人机档：`_maybe_taunt()` 在联机 / 本地双人 / 复盘 / 终局四档都会早退。
+	# ---- ⑩ 主动发言默认关（2026-12-21 用户：「别主动发言了」）----
+	#   ★ 默认参数下，即使妙手局面走 `_maybe_taunt()` 也必须一句不说；
+	#     显式打开 `taunt_proactive` 后仍照旧走真实入口（证明链路没被删坏）。
 	var save_diff := an_ai_diff
+	var save_proactive := taunt_proactive
 	game_mode = VS_AI
 	game_over = false
 	var chat_a := _chat_lines.size()
 	_taunt_ensure()
-	# 关闸负例
-	taunt_enabled = false
+	taunt_enabled = true
+	taunt_proactive = false
 	_taunt_reset()
 	an_ai_diff = 0.0
-	_maybe_taunt(AI_COLOR)              # 关闸：连基准都不建
+	_maybe_taunt(AI_COLOR)
 	an_ai_diff = 20.0
 	_maybe_taunt(AI_COLOR)
 	var quiet_a := _chat_lines.size()
-	# 开闸正例
-	taunt_enabled = true
+	taunt_proactive = true
 	_taunt_reset()
 	an_ai_diff = 0.0
-	_maybe_taunt(AI_COLOR)              # 建基准（不是妙手，沉默）
+	_maybe_taunt(AI_COLOR)
 	an_ai_diff = 20.0
-	_maybe_taunt(AI_COLOR)              # AI 妙手 → 该说话
+	_maybe_taunt(AI_COLOR)
 	var loud_a := _chat_lines.size()
 	var loud_text := _taunt_text
 	var loud_last := ""
 	if loud_a > 0:
 		loud_last = _chat_lines[loud_a - 1]
 	an_ai_diff = save_diff
-	checks.append(["⑩ 主动台词走真实入口并存档｜关闸一次不写，开闸出现妙手必须写进聊天记录",
+	taunt_proactive = save_proactive
+	checks.append(["⑩ 主动发言默认关｜默认不走漏一句，显式打开后妙手仍进聊天记录",
 			quiet_a == chat_a and loud_a > quiet_a and loud_text != ""
 					and loud_last.contains(loud_text),
-			"关闸 %d→%d｜开闸 %d→%d｜末条「%s」" % [chat_a, quiet_a, quiet_a, loud_a, loud_last]])
+			"默认 %d→%d｜显式开 %d→%d｜末条「%s」" % [chat_a, quiet_a, quiet_a, loud_a, loud_last]])
 
 	# ---- ⑪ 回话走**真实入口** `_ai_reply()`（玩家说话 → AI 回）----
 	# ★ 2026-11-03：加打字停顿后 `_ai_reply()` 变成**异步**（要 await 计时器）⇒

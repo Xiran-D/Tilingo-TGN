@@ -184,6 +184,52 @@ static func bevel_ring(poly: PackedVector2Array) -> PackedVector2Array:
 	return ring
 
 
+## 把 ①~③（投影层 / 厚度 / 盘面）烘成**一份顶点色三角形批次**，供每帧重放。
+## 每帧 5 个大多边形各让引擎重新三角化一次是掉帧源；烘一次后每帧只要一次
+## `canvas_item_add_triangle_array`。颜色全部从 `face` 派生（同一套 SHADOW_DARKEN /
+## SHADOW_ALPHAS 口径），调用方在 face / thickness / shadow / shadow_gain / 几何变化时重建。
+static func bake_body(poly: PackedVector2Array, face: Color, thickness: float,
+		shadow: Array = [], shadow_gain: float = 1.0) -> Dictionary:
+	var pts := PackedVector2Array()
+	var cols := PackedColorArray()
+	var idx := PackedInt32Array()
+	if poly.size() < 3:
+		return {"pts": pts, "cols": cols, "idx": idx}
+	var queue: Array = []
+	if shadow_gain > 0.001:
+		var layers: Array = shadow
+		if layers.is_empty():
+			layers = shadow_shapes(poly, thickness)
+		var shadow_col: Color = face.darkened(SHADOW_DARKEN)
+		for i in layers.size():
+			var layer: PackedVector2Array = layers[i]
+			if layer.size() < 3:
+				continue
+			var sc: Color = shadow_col
+			sc.a = float(SHADOW_ALPHAS[mini(i, SHADOW_ALPHAS.size() - 1)]) * shadow_gain
+			queue.append([layer, sc])
+	if thickness > 0.5:
+		var low := PackedVector2Array()
+		for p in poly:
+			low.push_back(p + Vector2(0.0, thickness))
+		queue.append([low, face.darkened(0.38)])
+	queue.append([poly, face])
+	# 按 queue 顺序追加三角 + 顶点色（索引顺序 = 原绘制顺序，半透明层叠次序不变）
+	for item in queue:
+		var pp: PackedVector2Array = item[0]
+		var tri: PackedInt32Array = Geometry2D.triangulate_polygon(pp)
+		if tri.is_empty():
+			continue
+		var b: int = pts.size()
+		var cc: Color = item[1]
+		for p2 in pp:
+			pts.push_back(p2)
+			cols.push_back(cc)
+		for v in tri:
+			idx.push_back(b + int(v))
+	return {"pts": pts, "cols": cols, "idx": idx}
+
+
 ## 画这块盘。五段，**顺序不能换**：
 ##   ① **投影** —— 「盘坐在纸上有影子」。`layers` 层外扩 + 逐层下移的深色多边形
 ##      （外扩越大越淡 ⇒ 读作"盘与纸之间那层空气"）。必须画在厚度之前：
@@ -209,30 +255,38 @@ static func bevel_ring(poly: PackedVector2Array) -> PackedVector2Array:
 static func draw(ci: CanvasItem, poly: PackedVector2Array, face: Color,
 		thickness: float, edge: Color, edge_w: float,
 		shadow: Array = [], bevel: PackedVector2Array = PackedVector2Array(),
-		shadow_gain: float = 1.0, bevel_gain: float = 1.0) -> void:
+		shadow_gain: float = 1.0, bevel_gain: float = 1.0,
+		baked: Dictionary = {}) -> void:
 	if poly.size() < 3:
 		return
-	# ① 投影
-	if shadow_gain > 0.001:
-		var layers: Array = shadow
-		if layers.is_empty():
-			layers = shadow_shapes(poly, thickness)
-		var shadow_col: Color = face.darkened(SHADOW_DARKEN)
-		for i in layers.size():
-			var layer: PackedVector2Array = layers[i]
-			if layer.size() < 3:
-				continue      # 该层 offset 拿不到（退化形状）⇒ 跳过，不影响其它层
-			var sc: Color = shadow_col
-			sc.a = float(SHADOW_ALPHAS[mini(i, SHADOW_ALPHAS.size() - 1)]) * shadow_gain
-			ci.draw_colored_polygon(layer, sc)
-	# ② 厚度
-	if thickness > 0.5:
-		var low := PackedVector2Array()
-		for p in poly:
-			low.push_back(p + Vector2(0.0, thickness))
-		ci.draw_colored_polygon(low, face.darkened(0.38))
-	# ③ 盘面
-	ci.draw_colored_polygon(poly, face)
+	if not baked.is_empty():
+		# ①~③ 走 `bake_body()` 烘好的三角形批次（调用方负责在几何/配色/旋钮变化时重建）
+		var bidx: PackedInt32Array = baked["idx"]
+		if not bidx.is_empty():
+			RenderingServer.canvas_item_add_triangle_array(ci.get_canvas_item(),
+				bidx, baked["pts"], baked["cols"])
+	else:
+		# ① 投影
+		if shadow_gain > 0.001:
+			var layers: Array = shadow
+			if layers.is_empty():
+				layers = shadow_shapes(poly, thickness)
+			var shadow_col: Color = face.darkened(SHADOW_DARKEN)
+			for i in layers.size():
+				var layer: PackedVector2Array = layers[i]
+				if layer.size() < 3:
+					continue      # 该层 offset 拿不到（退化形状）⇒ 跳过，不影响其它层
+				var sc: Color = shadow_col
+				sc.a = float(SHADOW_ALPHAS[mini(i, SHADOW_ALPHAS.size() - 1)]) * shadow_gain
+				ci.draw_colored_polygon(layer, sc)
+		# ② 厚度
+		if thickness > 0.5:
+			var low := PackedVector2Array()
+			for p in poly:
+				low.push_back(p + Vector2(0.0, thickness))
+			ci.draw_colored_polygon(low, face.darkened(0.38))
+		# ③ 盘面
+		ci.draw_colored_polygon(poly, face)
 	# ④ 内沿受光（内倒角）
 	if bevel_gain > 0.001:
 		var ring_bevel: PackedVector2Array = bevel

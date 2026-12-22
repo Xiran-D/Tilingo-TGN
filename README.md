@@ -6,7 +6,7 @@
 
 仓库名 **Tilingo-TGN** = 游戏 Tilingo + 模型 TGN（天工）。
 
-这个仓库的主角是 **天工（TGN，Tile Graph Net）** —— 一个为任意平面镶嵌图设计的围棋神经网络（约 0.47 M 参数），
+这个仓库的主角是 **天工（TGN，Tile Graph Net）** —— 一个为任意平面镶嵌图设计的围棋神经网络（约 1.3 M 参数），
 AlphaZero 式纯自对弈从零训出，一次前向 2~4 ms 下一手。模型权重、推理示例、C++ 原生加速、训练管线都在本仓库；
 根目录的 Godot 4.8 工程（`game/`）是它的参考实现与演示。MIT 开源。
 
@@ -20,11 +20,11 @@ AlphaZero 式纯自对弈从零训出，一次前向 2~4 ms 下一手。模型�
 
 | | |
 |---|---|
-| 名称 | 天工 / **TGN（Tile Graph Net）**，当前部署 gen 41（P4b） |
+| 名称 | 天工 / **TGN（Tile Graph Net）**，当前部署 1.3M 蒸馏权重（P4b gen 41 蒸馏，D160） |
 | 任务 | 密铺图上的围棋（图围棋）：**策略**（每点落子 + 停一手）、**价值**、**终局归属** 三头输出 |
 | 输入 | 每砖 28 维特征 + 全盘 7 维 + 拓扑（邻接掩码、13 档跳数分箱）|
-| 结构 | d=96、4 头、FFN 192：**5 层邻域图注意力 + 1 层跳数偏置全局注意力**；无位置嵌入，全走结构量 |
-| 参数 / 体积 | 471,486（0.47 M）；`ai/tgn.onnx` 1.9 MB，`ai/tgn_weights.bin` 1.9 MB |
+| 结构 | d=160、4 头、FFN 320：**5 层邻域图注意力 + 1 层跳数偏置全局注意力**；无位置嵌入，全走结构量 |
+| 参数 / 体积 | 1,297,790（1.3 M）；`ai/tgn.onnx` 5.2 MB，`ai/tgn_weights.bin` 5.2 MB |
 | 训练 | **纯自对弈**（PUCT，512 sims），零人类棋谱；从随机权重到 gen 41；损失 `CE(π) + MSE(z) + 0.3·MSE(own) + 眼位辅助` |
 | 推理 | `ai/native/` C++ GDExtension + ONNX Runtime 1.20.1 CPU：**2~4 ms/次**；缺扩展时自动回退纯 GDScript（2~3 s/次）|
 | 训练管线 | [`ai/training/`](ai/training/README.md)：14 个 Python 文件 + 20 张盘的拓扑 JSON |
@@ -181,7 +181,7 @@ godot --headless --path . -- --aispec=r16:pw100:a=count_prisoners=false:b=count_
 .
 ├── ai/                        ★ 模型包（本仓库的主角）
 │   ├── tgn.onnx                   部署权重：ONNX，动态拓扑，1.9 MB
-│   ├── tgn_weights.bin/.json      同一份权重给 GDScript 前向（89 张量 / 471,486 参数）
+│   ├── tgn_weights.bin/.json      同一份权重给 GDScript 前向（89 张量 / 1,297,790 参数）
 │   ├── README.md                  模型包说明
 │   ├── infer/infer_demo.py        最小推理示例（Python + onnxruntime）
 │   ├── gd/                        游戏内 AI 代码：tgn_net / tgn_feat_gd / ai_engine* / nn_value

@@ -9,8 +9,8 @@
 
 | 路径 | 内容 |
 |---|---|
-| `tgn.onnx` | 部署权重（ONNX，1.9 MB，动态拓扑：`x,g,adj,nb,dist → logits,value,own`） |
-| `tgn_weights.bin` + `tgn_weights.json` | 同一份权重的 float32 拼接 + 索引（89 张量 / 471,486 参数），给纯 GDScript 前向用 |
+| `tgn.onnx` | 部署权重（ONNX，5.2 MB，动态拓扑：`x,g,adj,nb,dist → logits,value,own`） |
+| `tgn_weights.bin` + `tgn_weights.json` | 同一份权重的 float32 拼接 + 索引（89 张量 / 1,297,790 参数），给纯 GDScript 前向用 |
 | `value_weights.json` + `value_golden.json` | 早期价值网络（`nn_value.gd`）的权重与对拍样本，保留兼容用 |
 | `taunts.json` | AI 台词库（游戏侧用） |
 | `infer/infer_demo.py` | **最小推理示例**：只需 Python + onnxruntime，不碰 Godot |

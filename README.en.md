@@ -7,7 +7,7 @@
 The repo name **Tilingo-TGN** = the game *Tilingo* + the model *TGN*.
 
 The star of this repository is **Tiangong (TGN, Tile Graph Net)** — a small Go neural network
-(~0.47 M parameters) for arbitrary planar tilings, trained from scratch by AlphaZero-style
+(~1.3 M parameters) for arbitrary planar tilings, trained from scratch by AlphaZero-style
 self-play, running one forward pass in 2–4 ms inside the game. Weights, an inference demo,
 a C++ native backend and the whole training pipeline live here; the Godot 4.8 project in
 `game/` is the reference implementation and demo. MIT licensed.
@@ -26,7 +26,7 @@ a C++ native backend and the whole training pipeline live here; the Godot 4.8 pr
 | Task | Go on tiling graphs: **policy** (per-cell move + pass), **value**, **ownership** |
 | Inputs | 28 per-tile features + 7 global features + topology (neighbour mask, 13-hop distance bins) |
 | Architecture | d=96, 4 heads, FFN 192: **5 local neighbour-attention blocks + 1 hop-biased global attention block**; no positional embeddings, all geometry via structural features |
-| Size | 471,486 parameters (0.47 M); `ai/tgn.onnx` 1.9 MB, `ai/tgn_weights.bin` 1.9 MB |
+| Size | 1,297,790 parameters (1.3 M); `ai/tgn.onnx` 5.2 MB, `ai/tgn_weights.bin` 5.2 MB |
 | Training | **Pure self-play** (PUCT, 512 sims), zero human games; loss `CE(π) + MSE(z) + 0.3·MSE(own) + eye aux` |
 | Inference | `ai/native/` C++ GDExtension + ONNX Runtime 1.20.1 CPU: **2–4 ms/forward**; falls back to pure GDScript (2–3 s) when the extension is absent |
 | Training code | [`ai/training/`](ai/training/README.md): 14 Python files + board topology JSONs for 20 boards |
@@ -187,7 +187,7 @@ Only one thing is left: **the shape of the evaluation function** — not compute
 .
 ├── ai/                        ★ the model package (the point of this repo)
 │   ├── tgn.onnx                   shipped weights: ONNX, dynamic topology, 1.9 MB
-│   ├── tgn_weights.bin/.json      same weights for the GDScript forward (89 tensors / 471,486 params)
+│   ├── tgn_weights.bin/.json      same weights for the GDScript forward (89 tensors / 1,297,790 params)
 │   ├── README.md                  model package guide
 │   ├── infer/infer_demo.py        minimal inference demo (Python + onnxruntime)
 │   ├── gd/                        in-game AI code: tgn_net / tgn_feat_gd / ai_engine* / nn_value

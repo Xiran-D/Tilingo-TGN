@@ -33,16 +33,17 @@ extends RefCounted
 ##   · softmax：先减最大值，再 exp、归一；被屏蔽项置 -1e9；
 ##   · 权重布局：`nn.Linear.weight` 是 (out, in) 行主序 ⇒ `y[o] = Σ_i x[i]·W[o·in+i]`。
 
-const D := 96
 const F_IN := 28
 const G_IN := 7
-const FFN := 192
-const N_HEADS := 4
-const HD := D / N_HEADS          # 24
-const N_GH := 2                  # 全图注意力头数（max(2, heads//2)）
-const GHD := D / N_GH            # 48
 const N_BINS := 13
 const LN_EPS := 1e-5
+## 维度从 tgn_weights.json 的 meta 读（1.3M 档 d=160/ffn=320；旧档 d=96/ffn=192）。
+var D := 96
+var FFN := 192
+var N_HEADS := 4
+var HD := 24
+var N_GH := 2
+var GHD := 48
 
 var n: int = 0
 var deg_max: int = 0
@@ -82,7 +83,9 @@ func _try_native() -> void:
 		return
 	var nt := native_threads
 	if nt <= 0:
-		nt = maxi(1, mini(OS.get_processor_count() - 2, 8))
+		# 留够核给渲染：4 线程时仍会占到主线程所在物理核的 SMT 兄弟 ⇒ 每手掉几帧；
+		# 2 线程只剩 1/8 核忙。要更快就在 `TGNAI.net_threads` 显式给值。
+		nt = clampi(OS.get_processor_count() / 8, 1, 2)
 	if bool(obj.load_model(ProjectSettings.globalize_path("res://ai/tgn.onnx"), nt)):
 		_native = obj
 		last_backend = "onnxruntime"
@@ -108,6 +111,12 @@ func load_weights(bin_path: String, json_path: String) -> bool:
 		push_error("[TGNNet] 权重索引不是 JSON 字典")
 		return false
 	meta = j.get("meta", {})
+	D = int(meta.get("dim", 96))
+	FFN = int(meta.get("ffn", 2 * D))
+	N_HEADS = int(meta.get("heads", 4))
+	HD = D / N_HEADS
+	N_GH = maxi(2, N_HEADS >> 1)
+	GHD = D / N_GH
 	n_local = int(meta.get("local_layers", 5))
 	n_global = int(meta.get("global_layers", 1))
 	_idx = j.get("index", {})
