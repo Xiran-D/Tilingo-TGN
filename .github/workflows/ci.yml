@@ -31,7 +31,7 @@ jobs:
         shell: bash
         run: |
           set -e
-          for t in rulestest tgntest undotest picktest browsetest taunttest; do
+          for t in rulestest pentest tgntest undotest picktest browsetest taunttest; do
             echo "===== --$t ====="
             godot --headless --path . res://game/game.tscn -- --$t
           done
