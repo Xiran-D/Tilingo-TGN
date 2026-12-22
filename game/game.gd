@@ -713,6 +713,14 @@ func _ready():
 	_rk.host = self
 	_penrose_gen = BoardPenroseGen.new()
 	_penrose_gen.host = self
+	_cube_gen = BoardCubeGen.new()
+	_cube_gen.host = self
+	_kite_gen = BoardKiteGen.new()
+	_kite_gen.host = self
+	_ngrid_gen = BoardNgridGen.new()
+	_ngrid_gen.host = self
+	_net = OnlineNet.new()
+	_net.host = self
 	randomize()   # 未播种时 randi() 每次运行序列相同（影响随机兜底着法/AI 加砖）
 	# 模式、棋盘大小、AI 时长由菜单场景写入 GameConfig 单例；直接打开本场景时兜底
 	# 联机自检测试：命令行带 --onlinetest 时强制以房主身份进入联机自环
@@ -11073,37 +11081,10 @@ func _grid_vid(x: float, y: float, vert_map: Dictionary, vlist: Array[Vector2]) 
 ## 随机档不看环数，按目标格数随机生长（见 _generate_cube_random）。
 ## 六边形补丁的全部轴向坐标（半径 R 的六边形区域）
 func _cube_patch_coords(R: int) -> Array[Vector2i]:
-	var out: Array[Vector2i] = []
-	for q in range(-R, R + 1):
-		for r in range(-R, R + 1):
-			var s: int = -q - r
-			if maxi(maxi(absi(q), absi(r)), absi(s)) > R:
-				continue                             # 只取六边形补丁（半径 R 的六边形区域）
-			out.append(Vector2i(q, r))
-	return out
+	return _cube_gen._cube_patch_coords(R)
 
 func generate_cube() -> void:
-	if _is_random_board():
-		_generate_cube_random()
-		return
-	vertices.clear()
-	adjacency.clear()
-	board.clear()
-	tiles.clear()
-	tile_colors.clear()
-	_cube_star_tiles.clear()
-	_is_cube = true
-	_is_kite = false
-	_is_snow = false
-	_is_hepta = false
-	_is_nona = false
-
-	var R: int = _cube_hex_r
-	var coords := _cube_patch_coords(R)
-	var hex_first_tile := _build_cube_from_coords(coords)
-	_cube_star_tiles = _cube_star_coords(R, hex_first_tile)
-	print("生成立方体棋盘 环数 ", R, "，六边形：", hex_first_tile.size(),
-		"，瓷砖：", tiles.size(), "（落子格），星位：", _cube_star_tiles.size())
+	_cube_gen.generate_cube()
 
 ## 「随机」档立方体盘：从中心六边形开始，每次从「贴着已有区域的候选」里随机挑一个长上去，
 ## 直到六边形数达到 目标格数/3（每六边形 3 块菱形）。
@@ -11112,182 +11093,26 @@ func generate_cube() -> void:
 ## 删减则要反复做连通性检查，还容易删出带洞或带细颈的畸形盘。
 ## 随机挑前沿 → 形状是有机的一团（不是规整六边形），每局都不一样。
 func _generate_cube_random() -> void:
-	vertices.clear()
-	adjacency.clear()
-	board.clear()
-	tiles.clear()
-	tile_colors.clear()
-	_cube_star_tiles.clear()
-	_is_cube = true
-	_is_kite = false
-	_is_snow = false
-	_is_hepta = false
-	_is_nona = false
+	_cube_gen._generate_cube_random()
 
-	var rng := RandomNumberGenerator.new()
-	rng.seed = _rand_seed
-	var target: int = _random_shape_target(rng)
-	_rand_target = target
-	var want_hex: int = maxi(3, int(round(float(target) / 3.0)))
-
-	var coords := _cube_grown_coords(want_hex, rng)
-	# 回填一个「等效环数」：HUD/日志里显示用，也保证 _cube_hex_r 不是占位值 0
-	var rr: int = 0
-	for cd: Vector2i in coords:
-		rr = maxi(rr, maxi(maxi(absi(cd.x), absi(cd.y)), absi(-cd.x - cd.y)))
-	_cube_hex_r = rr
-	var hex_first_tile := _build_cube_from_coords(coords, rng)
-	_cube_star_tiles = _cube_star_sectors(coords, hex_first_tile)
-	print("生成随机立方体棋盘 种子=", _rand_seed, " 目标=", target, " 实际=", tiles.size(),
-		" 落子格（", coords.size(), " 个六边形 / 等效 ", rr, " 环），星位：", _cube_star_tiles.size())
-
-## 随机生长出 n 个六边形的连通坐标集（前沿随机选取 → 有机形状）
-const _HEX_DIRS: Array[Vector2i] = [
-	Vector2i(1, 0), Vector2i(1, -1), Vector2i(0, -1),
-	Vector2i(-1, 0), Vector2i(-1, 1), Vector2i(0, 1),
-]
 func _cube_grown_coords(n: int, rng: RandomNumberGenerator) -> Array[Vector2i]:
-	var chosen: Array[Vector2i] = [Vector2i(0, 0)]
-	var in_set: Dictionary = {"0,0": true}
-	var frontier: Array[Vector2i] = []
-	for d: Vector2i in _HEX_DIRS:
-		frontier.append(d)
-	while chosen.size() < n and frontier.size() > 0:
-		# 锦标赛选择：随机抽 random_grow_compact 个候选，取离中心最近的那个。
-		# 纯随机（=1）会长出毛糙的、带长条触手的形状；这样挑能让轮廓收敛成圆润的一团。
-		var pick := rng.randi_range(0, frontier.size() - 1)
-		if random_grow_compact > 1:
-			var bu := Vector2(1.5, sqrt(3.0) * 0.5)
-			var bv := Vector2(0.0, sqrt(3.0))
-			var best_d := INF
-			for _t in random_grow_compact:
-				var idx: int = rng.randi_range(0, frontier.size() - 1)
-				var c2: Vector2i = frontier[idx]
-				var d: float = (float(c2.x) * bu + float(c2.y) * bv).length()
-				if d < best_d:
-					best_d = d
-					pick = idx
-		var cd: Vector2i = frontier[pick]
-		frontier.remove_at(pick)
-		var key: String = "%d,%d" % [cd.x, cd.y]
-		if in_set.has(key):
-			continue
-		in_set[key] = true
-		chosen.append(cd)
-		for d: Vector2i in _HEX_DIRS:
-			var nb: Vector2i = cd + d
-			if not in_set.has("%d,%d" % [nb.x, nb.y]):
-				frontier.append(nb)
-	return chosen
+	return _cube_gen._cube_grown_coords(n, rng)
 
 ## 按轴向坐标建出全部六边形（每块 3 片菱形）、顶点去重、算邻接、初始化空盘。
 ## 固定盘与随机盘共用，返回值是 "q,r" → 该六边形第一块菱形 tile id（星位用）。
 ## orient_rng：随机盘传一个 RandomNumberGenerator，让每个小立方体随机旋转/镜像朝向；固定盘传 null（不旋转，与旧版一致）。
 func _build_cube_from_coords(coords: Array, orient_rng: RandomNumberGenerator = null) -> Dictionary:
-	var a := 1.0                                    # 菱形边长（= 六边形边长 = 中心到顶点距离）
-	var sq3: float = sqrt(3.0)
-	var bu := Vector2(1.5 * a, sq3 * 0.5 * a)        # 轴向基向量 q+1（30° 方向）
-	var bv := Vector2(0.0, sq3 * a)                  # 轴向基向量 r+1（90° 方向）
-	# 相邻六边形中心距 = |bu| = |bv| = sqrt(3)·a，正好是蜂窝密铺间距（共边无缝）
-
-	var vert_map: Dictionary = {}
-	var vlist: Array[Vector2] = []
-	var hex_first_tile: Dictionary = {}              # "q,r" → 该六边形第一块菱形的 tile id（星位用）
-
-	for cd in coords:
-		var q: int = cd.x
-		var r: int = cd.y
-		var c: Vector2 = float(q) * bu + float(r) * bv
-		var vs: Array[int] = []
-		for k in range(6):
-			var ang: float = float(k) * PI / 3.0
-			vs.append(_grid_vid(c.x + a * cos(ang), c.y + a * sin(ang), vert_map, vlist))
-		var oc: int = _grid_vid(c.x, c.y, vert_map, vlist)   # 六边形中心（立方体的内角点）
-		# 每个小立方体的随机朝向：仅随机盘传了 orient_rng；固定盘为 null → 不旋转，与旧版一致。
-		# 正六边形的三菱形分解在几何上只有两种不同朝向（转 120° 不变形）：
-		#   dir=0 → 三条内辐条指向偶顶点 vs0/2/4；dir=1 → 指向奇顶点 vs1/3/5（等效旋转 60°）。
-		# 统一底色后 tile_colors 不再参与渲染，旧版「0/120/240 三向 + 镜像」只改过配色序，本就不可见。
-		# 内辐条与轮廓边随朝向变化，但六边形轮廓与共享边不变 → 邻接仍由下方共享边重建。
-		var dir: int = 0
-		if orient_rng != null and cube_hex_random_rot:
-			dir = orient_rng.randi_range(0, 1)
-		hex_first_tile["%d,%d" % [q, r]] = tiles.size()
-		for p in range(3):
-			var s: int = (dir + 2 * p) % 6   # dir=0: 0,2,4；dir=1: 1,3,5
-			tiles.append([vs[s], vs[(s + 1) % 6], vs[(s + 2) % 6], oc])
-			tile_colors.append(cube_face_mid)   # 兼容联机快照（已不用于渲染）
-
-	vertices = vlist
-
-	# 邻接：共享一条边（两端顶点相同）的两块菱形互为邻居
-	adjacency.resize(tiles.size())
-	for i in range(tiles.size()):
-		adjacency[i] = []
-	var edge_map: Dictionary = {}
-	for i in range(tiles.size()):
-		var tt: Array = tiles[i]
-		for k in range(4):
-			var v1i: int = tt[k]
-			var v2i: int = tt[(k + 1) % 4]
-			var ekey: String = "%d,%d" % [mini(v1i, v2i), maxi(v1i, v2i)]
-			if not edge_map.has(ekey):
-				edge_map[ekey] = []
-			var owners: Array = edge_map[ekey]
-			owners.append(i)
-	for ekey2 in edge_map:
-		var own: Array = edge_map[ekey2]
-		if own.size() == 2:                          # 内部边：恰好两块菱形共享；边界边只有一块
-			adjacency[own[0]].append(own[1])
-			adjacency[own[1]].append(own[0])
-
-	board.clear()
-	for i in range(tiles.size()):
-		board[i] = Stone.EMPTY
-	return hex_first_tile
+	return _cube_gen._build_cube_from_coords(coords, orient_rng)
 
 ## 立方体盘星位：中心六边形 + 六个角六边形，各取其中一块菱形（共 7 个标记点）
 func _cube_star_coords(R: int, hex_first_tile: Dictionary) -> Array[int]:
-	var pts: Array[int] = []
-	var coords: Array[Vector2i] = [Vector2i(0, 0)]
-	for d: Vector2i in [Vector2i(1, 0), Vector2i(0, 1), Vector2i(-1, 1),
-			Vector2i(-1, 0), Vector2i(0, -1), Vector2i(1, -1)]:
-		coords.append(Vector2i(d.x * R, d.y * R))
-	for cd in coords:
-		var k2: String = "%d,%d" % [cd.x, cd.y]
-		if hex_first_tile.has(k2):
-			pts.append(int(hex_first_tile[k2]))
-	return pts
+	return _cube_gen._cube_star_coords(R, hex_first_tile)
 
 ## 随机（生长）盘的星位：中心六边形 + 六个 60° 扇区里各自最远的那个六边形 → 恒 7 个标记点。
 ## 固定盘的「六个角」在生长出来的形状里未必存在（_cube_star_coords 会取不到、星位就少了），
 ## 所以这里改用扇区取最远；对规整的六边形补丁，它取到的恰好就是那六个角。
 func _cube_star_sectors(coords: Array, hex_first_tile: Dictionary) -> Array[int]:
-	var bu := Vector2(1.5, sqrt(3.0) * 0.5)
-	var bv := Vector2(0.0, sqrt(3.0))
-	var best: Array[int] = []
-	var best_d: Array[float] = []
-	for i in 6:
-		best.append(-1)
-		best_d.append(-1.0)
-	var center_id := -1
-	for cd in coords:
-		var key: String = "%d,%d" % [cd.x, cd.y]
-		var c: Vector2 = float(cd.x) * bu + float(cd.y) * bv
-		if cd.x == 0 and cd.y == 0:
-			center_id = int(hex_first_tile[key])
-			continue
-		var d: float = c.length()
-		var sec: int = int(floori((c.angle() + PI) / (PI / 3.0))) % 6
-		if d > best_d[sec]:
-			best_d[sec] = d
-			best[sec] = int(hex_first_tile[key])
-	var pts: Array[int] = []
-	if center_id >= 0:
-		pts.append(center_id)
-	for i in 6:
-		if best[i] >= 0:
-			pts.append(best[i])
-	return pts
+	return _cube_gen._cube_star_sectors(coords, hex_first_tile)
 
 
 # ====== 生成「筝形」棋盘：3 块筝形钝角相对拼成一个等边三角形，三角形再密铺 ======
@@ -11349,20 +11174,7 @@ const _KITE_EPS: float = 1e-5
 ## 两条路径的浮点表达式不同 → 末位可能差 1ulp → 判成两个顶点 → 公共边不匹配 → 邻接丢失。
 ## 所以这里用网格化（量化到 _KITE_EPS）的 key 做去重，并对已存顶点做邻域回查兜底。
 func _kite_vid(x: float, y: float, vert_map: Dictionary, vlist: Array[Vector2]) -> int:
-	var qx: int = int(round(x / _KITE_EPS))
-	var qy: int = int(round(y / _KITE_EPS))
-	for dx in range(-1, 2):
-		for dy in range(-1, 2):
-			var key: String = "%d,%d" % [qx + dx, qy + dy]
-			if vert_map.has(key):
-				var vid: int = int(vert_map[key])
-				if (vlist[vid] as Vector2).distance_squared_to(Vector2(x, y)) <= _KITE_EPS * _KITE_EPS * 4.0:
-					return vid
-	var key2: String = "%d,%d" % [qx, qy]
-	var id: int = vlist.size()
-	vlist.append(Vector2(x, y))
-	vert_map[key2] = id
-	return id
+	return _kite_gen._kite_vid(x, y, vert_map, vlist)
 
 
 ## 半径 R 的菱形补丁（菱形级六边形判据）——**仅供「向外扩一圈再筛」的候选池使用**。
@@ -11374,14 +11186,7 @@ func _kite_vid(x: float, y: float, vert_map: Dictionary, vlist: Array[Vector2]) 
 ##   「上/下各 4 个三角尖角（锯齿）+ 左右各一个锯齿尖」，正是用户看到的样子。
 ##   真正的正六边形必须在**三角形级**选区 —— 见 `_kite_hex_cells()`。
 func _kite_patch_coords(R: int) -> Array[Vector2i]:
-	var out: Array[Vector2i] = []
-	for q in range(-R, R + 1):
-		for r in range(-R, R + 1):
-			var s: int = -q - r
-			if maxi(maxi(absi(q), absi(r)), absi(s)) > R:
-				continue
-			out.append(Vector2i(q, r))
-	return out
+	return _kite_gen._kite_patch_coords(R)
 
 
 ## **正六边形选区（本盘的边界真源）** —— 在**三角形级**上筛，而不是菱形级。
@@ -11400,31 +11205,7 @@ func _kite_patch_coords(R: int) -> Array[Vector2i]:
 ## 返回 `[q, r, half]` 三元组数组；half 0 = 上三角形（V 朝上）、1 = 下三角形。
 ## R=1 → 6 个三角形 / 18 格；R=3 → 54 / 162；R=4 → 96 / 288。
 func _kite_hex_cells(R: float) -> Array[Vector3i]:
-	var out: Array[Vector3i] = []
-	var a := 1.0
-	var h: float = _KITE_SQ3 * 0.5 * a
-	# 候选池要留足余量：三角形中心比菱形中心偏半格，六边形外还要往外扩一圈
-	var lim: int = int(ceil(R / h)) + 3
-	for q in range(-lim, lim + 1):
-		for r in range(-lim, lim + 1):
-			var cx: float = float(q) * a + float(r) * a * 0.5
-			var cy: float = float(r) * h
-			for half in 2:
-				var sy: float = 1.0 if half == 0 else -1.0
-				# 三角形三顶点（与 _kite_quad_pts 的展开同源）：A(c)、B(c+(a,0))、V(c+(a/2, ±h))
-				var vs: Array = [
-					Vector2(cx, cy),
-					Vector2(cx + a, cy),
-					Vector2(cx + a * 0.5, cy + sy * h),
-				]
-				var inside := true
-				for v: Vector2 in vs:
-					if _kite_hex_dist(v.x, v.y) > R + 1e-9:
-						inside = false
-						break
-				if inside:
-					out.append(Vector3i(q, r, half))
-	return out
+	return _kite_gen._kite_hex_cells(R)
 
 
 ## pointy-top 正六边形距离：到三条轴（y 轴、两条 ±60° 斜轴）的距离取最大。
@@ -11438,8 +11219,7 @@ func _kite_hex_cells(R: float) -> Array[Vector3i]:
 ## 而且**不会报错、不会下标越界**，只是棋盘悄悄变大、边界重新长出锯齿。
 ## （踩坑记录：一开始就是写成 absi，靠 Python 复算 absi 截断行为才定位到。）
 func _kite_hex_dist(x: float, y: float) -> float:
-	var k: float = _KITE_SQ3 * 0.5
-	return maxf(maxf(absf(y), absf(y * 0.5 - k * x)), absf(y * 0.5 + k * x))
+	return _kite_gen._kite_hex_dist(x, y)
 
 
 ## 把三角形级选区摊平成 `_build_kite_from_coords` 直接能吃的菱形坐标 + 半边掩码。
@@ -11451,24 +11231,7 @@ func _kite_hex_dist(x: float, y: float) -> float:
 ## 完整成对的菱形仍然是**连续 6 个槽位**，边缘半菱形只有 3 个槽位 —— 邻接/自检都按
 ## 实际 tiles 数走，不依赖「菱形恒定 6 块」这个假设。
 func _kite_hex_patch(R: float) -> Array:
-	var cells := _kite_hex_cells(R)
-	var mask: Dictionary = {}
-	var order: Array[Vector2i] = []
-	for c in cells:
-		var key: String = "%d,%d" % [c.x, c.y]
-		if not mask.has(key):
-			mask[key] = 0
-			order.append(Vector2i(c.x, c.y))
-		# half 0 → bit0（上三角形）；half 1 → bit1（下三角形）
-		mask[key] = int(mask[key]) | (1 << c.z)
-	# 稳定排序：先按环号、再按角度，保证同一 R 下盘面编号确定（联机快照要一致）
-	order.sort_custom(func(x: Vector2i, y: Vector2i) -> bool:
-		var dx: int = maxi(maxi(absi(x.x), absi(x.y)), absi(-x.x - x.y))
-		var dy: int = maxi(maxi(absi(y.x), absi(y.y)), absi(-y.x - y.y))
-		if dx != dy:
-			return dx < dy
-		return atan2(float(x.y), float(x.x)) < atan2(float(y.y), float(y.x)))
-	return [order, mask]
+	return _kite_gen._kite_hex_patch(R)
 
 
 ## 第 gidx 块筝形的顶点（**局部坐标，菱形左下角 A 为原点**；sgn=±1 决定上/下三角形）。
@@ -11484,22 +11247,7 @@ func _kite_hex_patch(R: float) -> Array:
 ## 于是上下两个三角形在共享的水平边 A-B 上给出的顶点顺序一致
 ## （gidx1 与 gidx2 都含 (-a/2,0) 与 (-a/2, sgn√3a/6)），能正确配成共享边。
 func _kite_quad_pts(gidx: int, sgn: float, a: float, b: float) -> Array[Vector2]:
-	var h2: float = _KITE_SQ3 * 0.5 * a          # √3a/2（三角形高 = 长边）
-	var h6: float = _KITE_SQ3 / 6.0 * a          # √3a/6（中心到水平边的距离）
-	var h4: float = _KITE_SQ3 * 0.25 * a         # √3a/4（上/下半边高）
-	var c2: float = a * 0.5
-	var c4: float = a * 0.25
-	var c34: float = a * 0.75
-	match gidx:
-		0:
-			return [Vector2(-c2, sgn * h2), Vector2(-c34, sgn * h4),
-				Vector2(-c2, sgn * h6), Vector2(-c4, sgn * h4)]
-		1:
-			return [Vector2(-a, 0.0), Vector2(-c34, sgn * h4),
-				Vector2(-c2, sgn * h6), Vector2(-c2, 0.0)]
-		_:
-			return [Vector2(0.0, 0.0), Vector2(-c4, sgn * h4),
-				Vector2(-c2, sgn * h6), Vector2(-c2, 0.0)]
+	return _kite_gen._kite_quad_pts(gidx, sgn, a, b)
 
 
 ## 建出全部筝形（每三角形 3 块）、顶点去重、算邻接、初始化空盘。
@@ -11516,111 +11264,12 @@ func _kite_quad_pts(gidx: int, sgn: float, a: float, b: float) -> Array[Vector2]
 ## 传 null 时默认两个三角形都收（旧行为，完整菱形）。
 func _build_kite_from_coords(coords: Array, mirror: bool = false, rot_step: int = 0,
 		mask: Dictionary = {}) -> Dictionary:
-	var a := 1.0                                  # 等边三角形边长（= 筝形长边）
-	var b: float = a * 0.5 / _KITE_SQ3             # 筝形短边 = a/(2√3)
-	var h: float = _KITE_SQ3 * 0.5 * a             # 等边三角形高 = √3a/2 = 半个菱形高
-	# 密铺基向量 —— **60/120 菱形（= 两条等边三角形沿一条边对贴）的晶格**：
-	#   菱形四顶点 = A(c)、B(c+(a,0))、V_上(c+(a/2, h))、V_下(c+(a/2, -h))。
-	#   它沿 bu=(a,0) 与 bv=(a/2,h) 平移即密铺整平面（已验证：重叠边 0）。
-	#   ⚠️ 别把它当成「1.5a/h」那套 30° 菱形：那套的 r 步长是 2h，
-	#   配出的三角形成对关系不是「共享 A-B」，自检会看到连通块 == 三角形数。
-	var bu := Vector2(a, 0.0)                     # 菱形晶格基向量（水平，长 a）
-	var bv := Vector2(a * 0.5, h)                 # 菱形晶格基向量（60° 方向，长 a）
-
-	var vert_map: Dictionary = {}
-	var vlist: Array[Vector2] = []
-	var tri_first_tile: Dictionary = {}           # 三角形号 (int) → 第一块筝形的 tile id
-	var rot_n: int = posmod(rot_step, 6)
-
-	for cd in coords:
-		var q: int = cd.x
-		var r: int = cd.y
-		var c: Vector2 = float(q) * bu + float(r) * bv
-		# 上三角形（sgn=+1，编号 0/1/2）与下三角形（sgn=-1，编号 3/4/5）。
-		#
-		# **两个三角形共用同一个原点 c** —— 这是整块几何的关键：
-		#   上三角形的顶点朝上（V 在 c+(a/2,+h)），下三角形的顶点朝下（V 在 c+(a/2,-h)），
-		#   两者的水平边都是同一条 A-B = c→c+(a,0)，于是天然共边、合起来正好是一个
-		#   60/120 菱形（四顶点 A、B、V_上、V_下，四条边都长 a）。
-		#   （筝形短边 b = a/(2√3) 只出现在「钝角点到两腰中点」的内部棱上，不参与跨块拼合。）
-		for half in 2:
-			# 半边掩码：正六边形边缘的「半菱形」只收其中一个三角形。
-			# 掩码为空（旧行为）→ 两位都收，与改动前完全一致。
-			if not mask.is_empty():
-				var mkey: String = "%d,%d" % [q, r]
-				if not mask.has(mkey) or (int(mask[mkey]) & (1 << half)) == 0:
-					continue
-			var sgn: float = 1.0 if half == 0 else -1.0
-			var tri_no: int = (q * 3 + r) * 2 + half
-			tri_first_tile[tri_no] = tiles.size()
-			var org: Vector2 = c
-			# 轮换 3 块筝形的位置 = 三角形绕自己中心转 120° 的整数倍；镜像再翻一次侧向
-			var start: int = posmod(-rot_n, 3)
-			var step: int = 1 if rot_n < 3 else -1
-			var m_sgn: float = -sgn if mirror else sgn
-			for j in 3:
-				var gidx: int = posmod(start + step * j, 3)
-				var ids: Array[int] = []
-				for p in _kite_quad_pts(gidx, m_sgn, a, b):
-					# 镜像时 x 也要翻（否则每块是镜像的、整盘却不是）
-					var px: float = -p.x if mirror else p.x
-					ids.append(_kite_vid(org.x + px, org.y + p.y, vert_map, vlist))
-				tiles.append(ids)
-				tile_colors.append(thin_color)
-
-	vertices = vlist
-
-	# 邻接：共享一条边（两端顶点相同）的两块筝形互为邻居
-	adjacency.resize(tiles.size())
-	for i in range(tiles.size()):
-		adjacency[i] = []
-	var edge_map: Dictionary = {}
-	for i in range(tiles.size()):
-		var tt: Array = tiles[i]
-		for k in range(4):
-			var v1i: int = tt[k]
-			var v2i: int = tt[(k + 1) % 4]
-			var ekey: String = "%d,%d" % [mini(v1i, v2i), maxi(v1i, v2i)]
-			if not edge_map.has(ekey):
-				edge_map[ekey] = []
-			(edge_map[ekey] as Array).append(i)
-	for ekey2 in edge_map:
-		var own: Array = edge_map[ekey2]
-		if own.size() == 2:                       # 内部边：恰好两块共享；边界边只有一块
-			adjacency[own[0]].append(own[1])
-			adjacency[own[1]].append(own[0])
-
-	board.clear()
-	for i in range(tiles.size()):
-		board[i] = Stone.EMPTY
-	return tri_first_tile
+	return _kite_gen._build_kite_from_coords(coords, mirror, rot_step, mask)
 
 
 ## 筝形盘（固定档）：迷你 2 环 / 标准 3 环 / 加强 4 环，边界均为严格正六边形。
 func generate_kite() -> void:
-	vertices.clear()
-	adjacency.clear()
-	board.clear()
-	tiles.clear()
-	tile_colors.clear()
-	_cube_star_tiles.clear()
-	_is_cube = false
-	_is_kite = true
-	_is_snow = false
-
-	# 固定盘用 `_kite_r_actual`（由 `_apply_board_size()` 按尺寸档设定：迷你 2 / 标准 3 / 加强 4），
-	# **不能**直接用 @export 的 `_kite_r` —— 那是编辑器调参用的，菜单尺寸档不会去改它。
-	#
-	# **正六边形边界**：选区走 `_kite_hex_patch(R)`（三角形级 pointy-top 正六边形），
-	# 而不是 `_kite_patch_coords(R)`（菱形级）—— 后者轮廓必然带锯齿，见前者注释里的证明。
-	var R: int = _kite_r_actual if _kite_r_actual > 0 else _kite_r
-	var patch := _kite_hex_patch(float(R))
-	var coords: Array = patch[0]
-	var mask: Dictionary = patch[1]
-	var tri_first := _build_kite_from_coords(coords, false, 0, mask)
-	_cube_star_tiles = _kite_star_coords(R, tri_first)
-	print("生成筝形棋盘 环数 ", R, "，菱形：", coords.size(),
-		"，瓷砖：", tiles.size(), "（落子格），星位：", _cube_star_tiles.size())
+	_kite_gen.generate_kite()
 
 
 ## 固定筝形盘星位：中心三角形 + 六个角方向的三角形（共 7 块标记点）。
@@ -11632,60 +11281,23 @@ func generate_kite() -> void:
 ## 每扇区取最远三角形。正六边形角正好在 0°/60°/…/300°，与扇区边界对齐，
 ## 于是 6 个扇区各恰好吃到一个角 → 恒 7 个标记点。
 func _kite_star_coords(R: int, tri_first: Dictionary) -> Array[int]:
-	# 固定盘不旋转也不镜像（rotate=0 / mirror=+1 是恒等变换）
-	return _kite_star_sectors(_kite_hex_patch(float(R))[0], tri_first, 1.0, 0.0)
+	return _kite_gen._kite_star_coords(R, tri_first)
 
 
 ## 筝形盘星位（扇区法）：中心三角形 + 六个 60° 扇区里各自最远的那个三角形 → 恒 7 个标记点。
 ## 与 _cube_star_sectors 同一套扇区法（mirror/rot 参数保留通用性，固定盘传恒等变换）。
 func _kite_star_sectors(coords: Array, tri_first: Dictionary, mirror: float, rot: float) -> Array[int]:
-	var a := 1.0
-	var bu := Vector2(a, 0.0)                     # 菱形晶格基向量（与 _build_kite_from_coords 同源）
-	var bv := Vector2(a * 0.5, _KITE_SQ3 * 0.5 * a)   # 与 _build_kite_from_coords 同源，别写成 √3a
-	var best: Array[int] = [-1, -1, -1, -1, -1, -1]
-	var best_d: Array[float] = [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0]
-	var center_id := -1
-	for cd in coords:
-		var p: Vector2 = Vector2(float(cd.x) * bu.x + float(cd.y) * bv.x,
-			float(cd.x) * bu.y + float(cd.y) * bv.y)
-		p = Vector2(p.x * mirror, p.y).rotated(rot)
-		var t: int = _kite_center_tri(cd.x, cd.y)
-		if not tri_first.has(t):
-			continue
-		if cd.x == 0 and cd.y == 0:
-			center_id = int(tri_first[t])
-			continue
-		var d: float = p.length()
-		# 扇区判定必须用 **roundi 而非 floori**：正六边形的 6 个角方向（0°/60°/…/300°）
-		# 恰好落在扇区**边界**上，floor 对浮点 ε 敏感 —— R=2 时 60° 方向的角三角形
-		#（中心精确在 60°）实测被 floor 划进 0° 的扇区，6 个角只占 5 个扇区 → 星位只剩 6。
-		# round 让边界角稳定归入「其角度对应」的扇区：0°→sec3、60°→sec4、…、300°→sec2，
-		# 六角与六扇区构成双射，R=2/3/4 恒 7 星。
-		var sec: int = posmod(int(roundi((p.angle() + PI) / (PI / 3.0))), 6)
-		if d > best_d[sec]:
-			best_d[sec] = d
-			best[sec] = int(tri_first[t])
-	var pts: Array[int] = []
-	if center_id >= 0:
-		pts.append(center_id)
-	for i in 6:
-		if best[i] >= 0:
-			pts.append(best[i])
-	return pts
+	return _kite_gen._kite_star_sectors(coords, tri_first, mirror, rot)
 
 
 ## 中心三角形号——**必须与 _build_kite_from_coords 里的一致**
 func _kite_center_tri(q: int, r: int) -> int:
-	return (q * 3 + r) * 2
+	return _kite_gen._kite_center_tri(q, r)
 
 
 ## 边统计里「只被 1 块占用」的边数（= 盘面边界边；不算判负，只作参考量）
 func n_border_edges(edge_count: Dictionary) -> int:
-	var n := 0
-	for key in edge_count:
-		if int(edge_count[key]) == 1:
-			n += 1
-	return n
+	return _kite_gen.n_border_edges(edge_count)
 
 
 ## **正六边形边界验证**（`--kitetest` 自检用）。
@@ -11700,151 +11312,7 @@ func n_border_edges(edge_count: Dictionary) -> int:
 ## 这四条同时成立 ⇔ 边界是正六边形。任何锯齿（比如旧菱形级选区的
 ## `60×3 300 60 300 60 300×3 ...`）都会在 ② 或 ③ 上当场挂掉。
 func _kite_hex_boundary_report() -> Dictionary:
-	var res: Dictionary = {"vertices": 0, "cycles": 0, "sides": 0,
-		"uniform_sides": false, "six_dirs": false, "is_hex": false}
-	if not _is_kite or tiles.is_empty():
-		return res
-
-	# 收集「只被 1 块占用」的边（= 边界边），并统计每块筝形的 4 条边被谁占用
-	var owner: Dictionary = {}
-	for i in range(tiles.size()):
-		var tt: Array = tiles[i]
-		if tt.size() < 3:
-			continue
-		for k in range(tt.size()):
-			var v1i: int = tt[k]
-			var v2i: int = tt[(k + 1) % tt.size()]
-			var ekey: String = "%d,%d" % [mini(v1i, v2i), maxi(v1i, v2i)]
-			owner[ekey] = int(owner.get(ekey, 0)) + 1
-	var nb: Dictionary = {}                      # 顶点 id → 相邻顶点 id 列表（只沿边界边）
-	for ekey in owner:
-		if int(owner[ekey]) != 1:
-			continue
-		var parts: PackedStringArray = (ekey as String).split(",")
-		var a2: int = int(parts[0])
-		var b2: int = int(parts[1])
-		if not nb.has(a2):
-			nb[a2] = []
-		if not nb.has(b2):
-			nb[b2] = []
-		(nb[a2] as Array).append(b2)
-		(nb[b2] as Array).append(a2)
-	if nb.is_empty():
-		return res
-	res["vertices"] = nb.size()
-
-	# 串环（边界是单一闭合环；若串出多环说明盘面有洞/有孤岛，直接判非六边形）
-	var seen: Dictionary = {}
-	var cycles: Array = []
-	for s in nb:
-		if seen.has(s):
-			continue
-		var ring: Array[int] = [s]
-		seen[s] = true
-		var prev: int = -1
-		var cur: int = s
-		var closed := false
-		while true:
-			var nxt: int = -1
-			for cand: int in (nb[cur] as Array):
-				if cand != prev:
-					nxt = cand
-					break
-			if nxt < 0:
-				break
-			if nxt == s:
-				closed = true
-				break
-			if seen.has(nxt):
-				break
-			ring.append(nxt)
-			seen[nxt] = true
-			prev = cur
-			cur = nxt
-		if closed:
-			cycles.append(ring)
-	res["cycles"] = cycles.size()
-	if cycles.size() != 1:
-		print("[hex] 边界不是单一闭合环（环数=", cycles.size(), "）→ 非正六边形")
-		return res
-	var ring2: Array = cycles[0]
-	var n: int = ring2.size()
-	if n < 6:
-		return res
-
-	# 逐边方向 + 长度
-	var dirs: Array[float] = []
-	var lens: Array[float] = []
-	for i in range(n):
-		var p: Vector2 = vertices[ring2[i]]
-		var q2: Vector2 = vertices[ring2[(i + 1) % n]]
-		var dv: Vector2 = q2 - p
-		lens.append(dv.length())
-		dirs.append(rad_to_deg(atan2(dv.y, dv.x)))
-
-	# ② 同向段：连续方向相同的边归为一段（方向容差 1°，且考虑 ±180° 等价）
-	var runs: Array = []                        # [{dir, count, len}]
-	for i in range(n):
-		var d: float = dirs[i]
-		var merged := false
-		if not runs.is_empty():
-			var last: Dictionary = runs[runs.size() - 1]
-			var dd: float = absf(fposmod(d - float(last["dir"]) + 180.0, 360.0) - 180.0)
-			if dd < 1.0:
-				last["count"] = int(last["count"]) + 1
-				last["len"] = float(last["len"]) + lens[i]
-				merged = true
-		if not merged:
-			runs.append({"dir": d, "count": 1, "len": lens[i]})
-	# 首尾同向则合并（环是闭合的）
-	if runs.size() > 1:
-		var first: Dictionary = runs[0]
-		var last2: Dictionary = runs[runs.size() - 1]
-		var dd2: float = absf(fposmod(float(first["dir"]) - float(last2["dir"]) + 180.0, 360.0) - 180.0)
-		if dd2 < 1.0:
-			last2["count"] = int(last2["count"]) + int(first["count"])
-			last2["len"] = float(last2["len"]) + float(first["len"])
-			runs.remove_at(0)
-	res["sides"] = runs.size()
-
-	# ② 六段等长
-	var uni := runs.size() == 6
-	if uni:
-		var l0: float = float(runs[0]["len"])
-		var c0: int = int(runs[0]["count"])
-		for r in runs:
-			if absf(float(r["len"]) - l0) > 1e-4 or int(r["count"]) != c0:
-				uni = false
-	res["uniform_sides"] = uni
-
-	# ③ 六段方向等差 60° 走满一圈
-	var six := uni
-	if six:
-		var ds: Array[float] = []
-		for r in runs:
-			ds.append(fposmod(float(r["dir"]), 180.0))
-		ds.sort()
-		# 折到 [0,180) 后，正六边形的边方向 = {0, 60, 120} 各出现两次
-		var want: Array[float] = [0.0, 60.0, 120.0]
-		for w: float in want:
-			var hit := 0
-			for d2: float in ds:
-				if absf(fposmod(d2 - w + 90.0, 180.0) - 90.0) < 1.0:
-					hit += 1
-			if hit != 2:
-				six = false
-	res["six_dirs"] = six
-
-	res["is_hex"] = uni and six and cycles.size() == 1
-	print("[hex] 边界环：顶点 %d | 环 %d | 同向段 %d | 各段等长 %s | 方向谱 {0,60,120}×2 %s | 正六边形 %s" % [
-		n, cycles.size(), runs.size(), "✓" if uni else "✗", "✓" if six else "✗",
-		"✓" if res["is_hex"] else "✗"])
-	if not res["is_hex"]:
-		var txt := ""
-		for r in runs:
-			txt += "%.0f°×%d " % [float(r["dir"]), int(r["count"])]
-		print("[hex] 实际同向段：", txt)
-	return res
+	return _kite_gen._kite_hex_boundary_report()
 
 
 # ==================== 雪花棋盘（Ammann-Beenker 密铺：45° 菱形 + 正方形） ====================
@@ -11886,105 +11354,17 @@ const _AB_R_BASE: float = 0.0
 ## 要恰好解出整数线号），实际遇不到。1e-9 防御照留，并按 "singular" 报数给自检盯着。
 ## 返回 {"tiles": [{vs: [4 Vector2 环序], sq: 是否正方形}], "singular": 被跳过的奇异交点数}。
 func _octagrid_tiles(radius: float, gammas: Array = [], wc: Vector2 = Vector2.ZERO, rot: float = 0.0) -> Dictionary:
-	# 相位 γ：固定盘传空 → 4 族全 −0.5（等相位 = 8 重对称 + 盘心一朵雪花）；
-	# 随机盘传随机 γ（见 _random_octagrid_gammas）。wc = 取景圆心（随机档会偏心），
-	# rot = 整盘的随机朝向（只转法向，对偶 v=ΣK·n 跟着转 → 整张盘一起转）。
-	var gs: Array[float] = []
-	for k in 4:
-		gs.append(float(gammas[k]) if gammas.size() >= 4 else _AB_GAMMA)
-	var norms: Array[Vector2] = []
-	for k in 4:
-		var a: float = TAU * float(k) / 8.0 + rot
-		norms.append(Vector2(cos(a), sin(a)))
-
-	var out: Array = []
-	var singular_n := 0
-	var margin: float = 1.0   # 线号扫描余量：圆窗外沿再多扫一格，交给下面的 |p−wc|≤R 精确剔除
-	for i in 4:
-		for j in range(i + 1, 4):
-			var det: float = norms[i].cross(norms[j])
-			# 形状由族号差决定（见函数头注释）：隔一族 90° → 正方形，相邻/隔两族 → 45° 菱形
-			var square: bool = posmod(j - i, 4) == 2
-			# 圆心偏到 wc 后，第 i 族的线号范围跟着平移：|n_i·(p−wc)| ≤ R → n_i·p ∈ [n_i·wc − R, n_i·wc + R]
-			var ci: float = norms[i].dot(wc)
-			var cj: float = norms[j].dot(wc)
-			var i_lo: int = int(ceil(ci - radius - margin - gs[i]))
-			var i_hi: int = int(floor(ci + radius + margin - gs[i]))
-			var j_lo: int = int(ceil(cj - radius - margin - gs[j]))
-			var j_hi: int = int(floor(cj + radius + margin - gs[j]))
-			for mi in range(i_lo, i_hi + 1):
-				for mj in range(j_lo, j_hi + 1):
-					var bi: float = float(mi) + gs[i]
-					var bj: float = float(mj) + gs[j]
-					var p := Vector2(
-						(bi * norms[j].y - bj * norms[i].y) / det,
-						(bj * norms[i].x - bi * norms[j].x) / det)
-					if (p - wc).length() > radius:
-						continue   # 瓷砖中心在圆窗外 → 不要
-					# 其余 2 族的胞指标；若恰落在另一族线上（三线共点 = 奇异）→ 跳过（防御，
-					# γ=−0.5 下数学上不存在，见函数头）
-					var base: Array = []
-					var singular := false
-					for m in 4:
-						if m == i or m == j:
-							continue
-						var t: float = norms[m].dot(p) - gs[m]
-						if absf(t - roundf(t)) < 1e-9:
-							singular = true
-							break
-						base.append(int(floor(t)))
-					if singular:
-						singular_n += 1
-						continue
-					# 交点两侧 4 个胞的对偶顶点（i/j 族各取 m-1 / m 两档），
-					# **环序 (0,0)→(1,0)→(1,1)→(0,1)**（与五格网同款，防蝴蝶结）
-					var quad: Array[Vector2] = []
-					for combo in [[0, 0], [1, 0], [1, 1], [0, 1]]:
-						var ki: int = mi - 1 + int(combo[0])
-						var kj: int = mj - 1 + int(combo[1])
-						var v := Vector2.ZERO
-						var q := 0
-						for m2 in 4:
-							var km: int
-							if m2 == i:
-								km = ki
-							elif m2 == j:
-								km = kj
-							else:
-								km = int(base[q])
-								q += 1
-							v += float(km) * norms[m2]   # 线性对偶；同一胞必算出逐位相同的 float
-						quad.append(v)
-					out.append({"vs": [quad[0], quad[1], quad[2], quad[3]], "sq": square})
-	return {"tiles": out, "singular": singular_n}
+	return _ngrid_gen._octagrid_tiles(radius, gammas, wc, rot)
 
 
 ## 雪花盘生成：固定档 = 等相位 γ=−0.5（盘心一朵完整雪花），层数 n 决定圆窗半径 R=0.75n。
 ## 随机档（尺寸槽位 = RANDOM）改走 _generate_snowflake_random()。
 func generate_snowflake() -> void:
-	if _is_random_board():
-		_generate_snowflake_random()
-		return
-	_snow_clear()
-	var radius: float = _AB_R_PER_N * float(_snow_r_actual) + _AB_R_BASE
-	var n_sq: int = _snow_build([], Vector2.ZERO, radius, 0.0)
-	_cube_star_tiles = _snow_star_current()
-	print("生成雪花棋盘(A-B密铺) 层数 ", _snow_r_actual, "，瓷砖：", tiles.size(),
-		"（落子格，其中正方形桥 ", n_sq, " 块），星位：", _cube_star_tiles.size())
+	_ngrid_gen.generate_snowflake()
 
 ## 清空 + 置「当前是雪花盘」标志（固定档与随机档共用，保证两条路径状态完全一致）
 func _snow_clear() -> void:
-	vertices.clear()
-	adjacency.clear()
-	board.clear()
-	tiles.clear()
-	tile_colors.clear()
-	_cube_star_tiles.clear()
-	_is_cube = false
-	_is_kite = false
-	_is_snow = true
-	_is_hepta = false
-	_is_nona = false
+	_ngrid_gen._snow_clear()
 
 ## octagrid → 编号排序 → 顶点去重 → 配色 → 邻接 → 空盘（固定档与随机档**共用这一段**）。
 ## 返回正方形桥的块数。
@@ -11993,58 +11373,7 @@ func _snow_clear() -> void:
 ## ⚠️ 星位不在这里选：随机档还要过一遍 _prune_to_largest_component()，索引会重排，
 ##    必须在 prune 之后用 _snow_star_current() 选（固定档也走同一函数，口径一致）。
 func _snow_build(gammas: Array, wc: Vector2, radius: float, rot: float = 0.0) -> int:
-	var result: Dictionary = _octagrid_tiles(radius, gammas, wc, rot)
-	_snow_last_singular = int(result["singular"])
-	var raw: Array = result["tiles"]               # {vs: Array[Vector2]（环序）, sq: bool}
-	for t in raw:
-		var vs: Array = t["vs"]
-		var c: Vector2 = ((vs[0] as Vector2) + (vs[2] as Vector2)) * 0.5
-		t["ring"] = int(roundf(c.length() * 8.0))
-		t["ang"] = c.angle()
-	raw.sort_custom(func(x, y) -> bool:
-		if int(x["ring"]) != int(y["ring"]):
-			return int(x["ring"]) < int(y["ring"])
-		return (x["ang"] as float) < (y["ang"] as float))
-
-	var vert_map: Dictionary = {}
-	var vlist: Array[Vector2] = []
-	var n_sq := 0
-	for r2 in raw:
-		var ids: Array[int] = []
-		for v2: Vector2 in r2["vs"]:
-			ids.append(_kite_vid(v2.x, v2.y, vert_map, vlist))
-		tiles.append(ids)
-		# 正方形桥 = fat_color（蓝灰），45° 胖菱形 = thin_color（浅黄）—— 雪花/桥一眼可辨
-		var sq: bool = bool(r2["sq"])
-		if sq:
-			n_sq += 1
-		tile_colors.append(fat_color if sq else thin_color)
-	vertices = vlist
-
-	# 邻接：共享一条边（两端顶点相同）的两块互为邻居（与筝形同一套 edge_map 法）
-	adjacency.resize(tiles.size())
-	for i in range(tiles.size()):
-		adjacency[i] = []
-	var edge_map: Dictionary = {}
-	for i in range(tiles.size()):
-		var tt: Array = tiles[i]
-		for k2 in range(4):
-			var v1i: int = tt[k2]
-			var v2i: int = tt[(k2 + 1) % 4]
-			var ekey: String = "%d,%d" % [mini(v1i, v2i), maxi(v1i, v2i)]
-			if not edge_map.has(ekey):
-				edge_map[ekey] = []
-			(edge_map[ekey] as Array).append(i)
-	for ekey2 in edge_map:
-		var own: Array = edge_map[ekey2]
-		if own.size() == 2:                       # 内部边：恰好两块共享；边界边只有一块
-			adjacency[own[0]].append(own[1])
-			adjacency[own[1]].append(own[0])
-
-	board.clear()
-	for i in range(tiles.size()):
-		board[i] = Stone.EMPTY
-	return n_sq
+	return _ngrid_gen._snow_build(gammas, wc, radius, rot)
 
 ## 雪花盘「随机」档（2026-09-16 起）：**按密铺规则现造一张全新的 A-B 密铺**，
 ## 而不是「拿固定那张雪花盘换个窗口切」—— 后者每局的局部拼花完全一样，一眼看穿。
@@ -12058,71 +11387,25 @@ func _snow_build(gammas: Array, wc: Vector2, radius: float, rot: float = 0.0) ->
 ## 圆窗半径仍由 _fit_octagrid_radius() 二分到目标格数（random_target_tiles ± jitter），
 ## 切完再过 _prune_to_largest_component() 剔掉边界孤块。
 func _generate_snowflake_random() -> void:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = _rand_seed
-	var target: int = _random_shape_target(rng)
-	_rand_target = target
-	var gammas: Array = _random_octagrid_gammas(rng)
-	var rot: float = rng.randf() * (TAU / 8.0)      # 密铺 8 重对称 → 转 45° 即覆盖全部不同朝向
-
-	# 半径：先按同心圆窗估一次，定出偏心量后再带着偏心重估一次（收敛到目标格数）
-	var radius: float = _fit_octagrid_radius(gammas, Vector2.ZERO, target, rot)
-	var dir := Vector2(rng.randf_range(-1.0, 1.0), rng.randf_range(-1.0, 1.0))
-	if dir.length_squared() < 1e-9:
-		dir = Vector2(1.0, 0.0)
-	var wc: Vector2 = dir.normalized() * (random_window_offset * radius)
-	radius = _fit_octagrid_radius(gammas, wc, target, rot)
-
-	_snow_clear()
-	var n_sq: int = _snow_build(gammas, wc, radius, rot)
-	var dropped := _prune_to_largest_component()
-	_center_board_on_origin()          # 随机 γ 会把整盘平移走（见函数注释），星位/判据都以原点为准
-	_cube_star_tiles = _snow_star_current()
-	print("生成随机雪花棋盘(四格网) 种子=", _rand_seed, " 目标=", target, " 实际=", tiles.size(),
-		" 落子格（半径=", snappedf(radius, 0.01), " 偏心=", snappedf(wc.length(), 0.01),
-		" 朝向=", snappedf(rad_to_deg(rot), 1), "° 正方形桥 ", n_sq,
-		" 剔掉孤块=", dropped, "），星位：", _cube_star_tiles.size())
+	_ngrid_gen._generate_snowflake_random()
 
 ## 四格网随机相位：前 3 个自由随机，第 4 个按 de Bruijn「和条件」Σγ ≡ 0 (mod 1) 反解。
 ## 固定盘 γ=(−0.5,−0.5,−0.5,−0.5) 的 Σγ = −2 ≡ 0 —— 守住同一个条件，随机盘与固定盘就落在
 ## **同一个 A-B LI 类**（局部构型谱一致），只是抽到了这张无穷密铺里的另一块补丁。
 ##（对偶本身对任意 γ 都单射，见 _octagrid_tiles；这条只管「是不是同一类密铺」。）
 func _random_octagrid_gammas(rng: RandomNumberGenerator) -> Array:
-	var gs: Array = []
-	var s := 0.0
-	for _k in 3:
-		var g: float = rng.randf()
-		gs.append(g)
-		s += g
-	gs.append(posmod(-s, 1.0))
-	return gs
+	return _ngrid_gen._random_octagrid_gammas(rng)
 
 ## 二分搜索「窗口内格数最接近 target」的半径（格数随半径单调不减 → 可二分）。
 ## 四格网是按需生成的（半径直接决定枚举范围），每轮重新生成再数，与 _fit_pentagrid_radius 同法。
 func _fit_octagrid_radius(gammas: Array, wc: Vector2, target: int, rot: float = 0.0) -> float:
-	var lo := 0.5
-	var hi := 20.0
-	for _b in 26:
-		var mid: float = (lo + hi) * 0.5
-		if (_octagrid_tiles(mid, gammas, wc, rot)["tiles"] as Array).size() < target:
-			lo = mid
-		else:
-			hi = mid
-	# hi = 刚好够、lo = 差一点；取离目标更近的那个
-	var n_hi: int = (_octagrid_tiles(hi, gammas, wc, rot)["tiles"] as Array).size()
-	var n_lo: int = (_octagrid_tiles(lo, gammas, wc, rot)["tiles"] as Array).size()
-	return hi if absi(n_hi - target) <= absi(n_lo - target) else lo
+	return _ngrid_gen._fit_octagrid_radius(gammas, wc, target, rot)
 
 ## 瓷砖的「快速中心」：**四边形用对角中点**（与旧版逐位一致，绝不改已有盘的观感），
 ## 其它边形用顶点平均 —— 帽子盘是 13 边形，对角中点没有意义。
 ## 只被 _center_board_on_origin() 与 _snow_star_current() 用来定位「盘心 / 中心星位」。
 func _tile_center_quick(vs: Array) -> Vector2:
-	if vs.size() == 4:
-		return ((vertices[vs[0]] as Vector2) + (vertices[vs[2]] as Vector2)) * 0.5
-	var c := Vector2.ZERO
-	for idx in vs:
-		c += vertices[idx]
-	return c / float(maxi(vs.size(), 1))
+	return _ngrid_gen._tile_center_quick(vs)
 
 
 ## 把整张盘**平移到「瓷砖中心的重心 = 原点」**（只平移，不改形状）。
@@ -12133,45 +11416,13 @@ func _tile_center_quick(vs: Array) -> Vector2:
 ##   · 盘面在屏幕上也会偏（_adapt_to_screen 按包围盒居中，但原点不在盘心会影响一切以原点
 ##     为基准的判据）。固定盘 8 重对称 → 重心本就在原点，这步是恒等变换。
 func _center_board_on_origin() -> void:
-	if tiles.size() == 0 or vertices.size() == 0:
-		return
-	var c := Vector2.ZERO
-	for i in tiles.size():
-		c += _tile_center_quick(tiles[i])
-	c /= float(tiles.size())
-	if c.length_squared() < 1e-12:
-		return
-	for i in vertices.size():
-		vertices[i] = (vertices[i] as Vector2) - c
+	_ngrid_gen._center_board_on_origin()
 
 ## 从**当前 tiles/vertices** 选星位（离中心最近的 1 块 + 6 个 60° 扇区里最远的各 1 块 → 恒 7）。
 ## 盘面无关于棋盘类型（四边形与 n 边形通用），雪花盘与帽子盘共用。
 ## 随机档必须 prune 之后再选（索引会重排），固定档走同一个函数，两边口径一致。
 func _snow_star_current() -> Array[int]:
-	var best: Array[int] = [-1, -1, -1, -1, -1, -1]
-	var best_d: Array[float] = [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0]
-	var center_id := -1
-	var center_d := INF
-	for k in tiles.size():
-		var tt: Array = tiles[k]
-		if tt.size() < 3:
-			continue
-		var c: Vector2 = _tile_center_quick(tt)
-		var d: float = c.length()
-		if d < center_d - 1e-9:
-			center_d = d
-			center_id = k
-		var sec: int = posmod(int(roundi((c.angle() + PI) / (PI / 3.0))), 6)
-		if d > best_d[sec]:
-			best_d[sec] = d
-			best[sec] = k
-	var pts: Array[int] = []
-	if center_id >= 0:
-		pts.append(center_id)
-	for i in 6:
-		if best[i] >= 0 and best[i] != center_id:
-			pts.append(best[i])
-	return pts
+	return _ngrid_gen._snow_star_current()
 
 
 # ==================== 七曜棋盘（heptagrid 七格网对偶 → 七重旋转对称菱形密铺） ====================
@@ -12242,7 +11493,7 @@ const _NONA_GAMMA: float = 0.5
 ##   本函数只剩一句转发 —— 七曜的生成行为与泛化前**逐字等价**（dim=7 + `_HEPTA_GAMMA`）。
 func _heptagrid_tiles(radius: float, gammas: Array = [], wc: Vector2 = Vector2.ZERO,
 		rot: float = 0.0) -> Dictionary:
-	return _ngrid_tiles(7, radius, gammas, wc, rot, _HEPTA_GAMMA)
+	return _ngrid_gen._heptagrid_tiles(radius, gammas, wc, rot)
 
 ## de Bruijn d 重网格 → d 重菱形密铺（七曜 dim=7 / 向日葵 dim=9 共用内核）—— 「按密铺规则造盘」的核心。
 ## 返回 {"tiles": [{vs: [4 Vector2 环序], d: 族号差 1..(dim−1)/2}], "singular": 被跳过的奇异交点数}。
@@ -12261,138 +11512,18 @@ func _heptagrid_tiles(radius: float, gammas: Array = [], wc: Vector2 = Vector2.Z
 ##   3 = 允许一角在外 ⇒ 凹口被真瓦片填平、盘沿更"满"，伸出去的那点由盘边盖住。
 func _ngrid_tiles(dim: int, radius: float, gammas: Array, wc: Vector2,
 		rot: float, def_gamma: float, box: int = 0, min_corners: int = 4) -> Dictionary:
-	# 相位 γ：固定盘传空 → dim 族全 `def_gamma`（等相位 = dim 重旋转对称）；
-	# 随机盘传随机 γ（见 `_random_ngrid_gammas`）。wc = 取景圆心，rot = 整盘朝向。
-	var gs: Array[float] = []
-	for k in dim:
-		gs.append(float(gammas[k]) if gammas.size() >= dim else def_gamma)
-	var norms: Array[Vector2] = []
-	for k in dim:
-		var a: float = TAU * float(k) / float(dim) + rot
-		norms.append(Vector2(cos(a), sin(a)))
-
-	var out: Array = []
-	var singular_n := 0
-	var margin: float = 1.0   # 线号扫描余量：圆窗外沿再多扫一格，交给 |p−wc|≤R 精确剔除
-	for i in dim:
-		for j in range(i + 1, dim):
-			var det: float = norms[i].cross(norms[j])
-			if absf(det) < 1e-9:
-				continue   # dim 是奇数 ⇒ 任意两族法向都不平行，此分支只是防御
-			# 形状由族号差决定：d=1 → 2π/dim，d=2 → 4π/dim，…，最宽 (dim−1)/2
-			var dd: int = j - i
-			dd = mini(dd, dim - dd)
-			var ci: float = norms[i].dot(wc)
-			var cj: float = norms[j].dot(wc)
-			var i_lo: int
-			var i_hi: int
-			var j_lo: int
-			var j_hi: int
-			if box > 0:
-				# 齐边口径：族指标直接卡死在盒内，不再按半径扫。
-				# 指标 m 指「第 m 条线与第 m+1 条线之间的条带」⇒ 盒 = 条带 m ∈ [−box, box−1]。
-				i_lo = -box
-				i_hi = box - 1
-				j_lo = i_lo
-				j_hi = i_hi
-			else:
-				i_lo = int(ceil(ci - radius - margin - gs[i]))
-				i_hi = int(floor(ci + radius + margin - gs[i]))
-				j_lo = int(ceil(cj - radius - margin - gs[j]))
-				j_hi = int(floor(cj + radius + margin - gs[j]))
-			for mi in range(i_lo, i_hi + 1):
-				for mj in range(j_lo, j_hi + 1):
-					var bi: float = float(mi) + gs[i]
-					var bj: float = float(mj) + gs[j]
-					var p := Vector2(
-						(bi * norms[j].y - bj * norms[i].y) / det,
-						(bj * norms[i].x - bi * norms[j].x) / det)
-					# 粗筛：中心离窗心超过 radius+1.5 一定不要（菱形外接圆半径 < 1.1，
-					# 留 1.5 余量保证"顶点可能落进圆内"的瓷砖不在这里被漏掉）
-					if box <= 0 and (p - wc).length() > radius + 1.5:
-						continue
-					# 其余 dim−2 族的胞指标；若恰落在另一族线上（三线共点 = 奇异）→ 跳过（防御）
-					var base: Array = []
-					var singular := false
-					for m in dim:
-						if m == i or m == j:
-							continue
-						var t: float = norms[m].dot(p) - gs[m]
-						if absf(t - roundf(t)) < 1e-9:
-							singular = true
-							break
-						base.append(int(floor(t)))
-					if singular:
-						singular_n += 1
-						continue
-					# 齐边口径：其余 dim−2 族的胞指标也必须在盒内 ⇒ 收的是一整个指标盒
-					# （盒的对偶 = zonogon ⇒ 边界落在网格线上，边缘菱形全须全尾）。
-					if box > 0:
-						var in_box := true
-						for bv in base:
-							if int(bv) < -box or int(bv) > box - 1:
-								in_box = false
-								break
-						if not in_box:
-							continue
-					# 交点两侧 4 个胞的对偶顶点（i/j 族各取 m−1 / m 两档），环序防蝴蝶结
-					var quad: Array[Vector2] = []
-					for combo in [[0, 0], [1, 0], [1, 1], [0, 1]]:
-						var ki: int = mi - 1 + int(combo[0])
-						var kj: int = mj - 1 + int(combo[1])
-						var v := Vector2.ZERO
-						var q := 0
-						for m2 in dim:
-							var km: int
-							if m2 == i:
-								km = ki
-							elif m2 == j:
-								km = kj
-							else:
-								km = int(base[q])
-								q += 1
-							v += float(km) * norms[m2]   # 线性对偶（不能用 ζ^{K_m} 指数版，见头注）
-						quad.append(v)
-					# ★ 精筛：**四个角全部落在圆内**才收。
-					#   旧口径是"瓷砖中心在圆内"，那会让边界瓷砖伸出圆外最多半块，7 重对称下
-					#   形成 7 个不均匀的突起（2026-11-24 用户口令「棋盘边界的七个突起能不能去掉」）。
-					#   改成按顶点收之后，边界由瓷砖顶点连成、不再有向外的尖刺；
-					#   格数会先掉一截，由 `_fit_heptagrid_radius()` 二分会自动把半径补回来。
-					#   ★ 齐边口径（box > 0）下不必再筛圆：指标盒本身已经保证了边界齐整。
-					if box > 0:
-						out.append({"vs": [quad[0], quad[1], quad[2], quad[3]], "d": dd})
-						continue
-					# 精筛门槛 `min_corners`：4 = 四角全在圆内（旧口径，凹口留白）；
-					# 3 = 允许一角在外（凹口被真瓦片填平 ⇒ 盘沿更"满"，伸出去的那点由盘边盖住）。
-					var inside_n := 0
-					for vv in quad:
-						if ((vv as Vector2) - wc).length_squared() <= radius * radius:
-							inside_n += 1
-					if inside_n < min_corners:
-						continue
-					out.append({"vs": [quad[0], quad[1], quad[2], quad[3]], "d": dd})
-	return {"tiles": out, "singular": singular_n}
+	return _ngrid_gen._ngrid_tiles(dim, radius, gammas, wc, rot, def_gamma, box, min_corners)
 
 ## 清空 + 置「当前是 dim 重网格盘」标志（固定档与随机档共用，保证两条路径状态完全一致）。
 ## dim=7 → 七曜，dim=9 → 向日葵。两者共用同一段，避免两份 clear 各写一遍而走样。
 func _ngrid_clear(dim: int) -> void:
-	vertices.clear()
-	adjacency.clear()
-	board.clear()
-	tiles.clear()
-	tile_colors.clear()
-	_cube_star_tiles.clear()
-	_is_cube = false
-	_is_kite = false
-	_is_snow = false
-	_is_hepta = dim == 7
-	_is_nona = dim == 9
+	_ngrid_gen._ngrid_clear(dim)
 
 func _hepta_clear() -> void:
-	_ngrid_clear(7)
+	_ngrid_gen._hepta_clear()
 
 func _nona_clear() -> void:
-	_ngrid_clear(9)
+	_ngrid_gen._nona_clear()
 
 ## 菱形族号差 → `tile_colors` 里那一格的值。
 ##   dim=7（七曜）：沿用旧口径 —— 最尖的 25.71°（族号差 3）用 fat_color 标出来，其余 thin_color。
@@ -12403,10 +11534,7 @@ func _nona_clear() -> void:
 ##     ② 绝对色在**换主题后就会过期**（`board_tile_color` 变了它不会跟着变），存档位则由
 ##     `_tile_draw_color()` 按当刻主题现算 ⇒ 12 套主题全部自动正确，不新增任何主题字段。
 func _ngrid_tile_color(dd: int, dim: int) -> Color:
-	var sharp: int = (dim - 1) / 2
-	if dim == 7:
-		return fat_color if dd == sharp else thin_color
-	return Color(0.0, 0.0, 0.0, float(dd) / 16.0)
+	return _ngrid_gen._ngrid_tile_color(dd, dim)
 
 ## 第 i 块瓷砖的**实际填色**（面模式）。向日葵盘按菱形档位分 4 档：**越宽越暗，最尖一档保持原色**。
 ## 为什么是"宽暗"而不是"尖暗"（2026-11-25 目检两版对比后定）：
@@ -12416,11 +11544,7 @@ func _ngrid_tile_color(dd: int, dim: int) -> Color:
 ## 其余盘一律 `board_tile_color`（与改动前逐像素相同）。
 ## ★ 档位从 `tile_colors[i].a` 反解（见 `_ngrid_tile_color`），基准色取**当刻**主题色。
 func _tile_draw_color(i: int) -> Color:
-	if not _is_nona or i >= tile_colors.size():
-		return board_tile_color
-	var dd: float = tile_colors[i].a * 16.0        # 族号差 1..4（向日葵恒 4 档）
-	var t: float = clampf((dd - 1.0) / 3.0, 0.0, 1.0)
-	return board_tile_color.darkened(nona_tile_shade_step * t)
+	return _ngrid_gen._tile_draw_color(i)
 
 ## 七曜/向日葵共用：dim 格网 → 编号排序 → 顶点去重 → 配色 → 邻接 → 空盘（固定档与随机档共用这一段）。
 ## 编号稳定性：先按瓷砖中心到原点距离（量化 1/8 格）、再按极角排序 ——
@@ -12428,83 +11552,16 @@ func _tile_draw_color(i: int) -> Color:
 ## ⚠️ 星位不在这里选：随机档还要过 `_prune_to_largest_component()`，索引会重排。
 func _ngrid_build(dim: int, gammas: Array, wc: Vector2, radius: float,
 		rot: float, def_gamma: float, box: int = 0, min_corners: int = 4) -> void:
-	var result: Dictionary = _ngrid_tiles(dim, radius, gammas, wc, rot, def_gamma, box, min_corners)
-	var singular: int = int(result["singular"])
-	if dim == 7:
-		_hepta_last_singular = singular
-	else:
-		_nona_last_singular = singular
-	var raw: Array = result["tiles"]               # {vs: Array[Vector2]（环序）, d: int}
-	for t in raw:
-		var vs: Array = t["vs"]
-		var c: Vector2 = ((vs[0] as Vector2) + (vs[2] as Vector2)) * 0.5
-		t["ring"] = int(roundf(c.length() * 8.0))
-		t["ang"] = c.angle()
-	raw.sort_custom(func(x, y) -> bool:
-		if int(x["ring"]) != int(y["ring"]):
-			return int(x["ring"]) < int(y["ring"])
-		return (x["ang"] as float) < (y["ang"] as float))
-
-	var vert_map: Dictionary = {}
-	var vlist: Array[Vector2] = []
-	for r2 in raw:
-		var ids: Array[int] = []
-		for v2: Vector2 in r2["vs"]:
-			ids.append(_kite_vid(v2.x, v2.y, vert_map, vlist))
-		tiles.append(ids)
-		tile_colors.append(_ngrid_tile_color(int(r2["d"]), dim))
-	vertices = vlist
-
-	# 邻接：共享一条边（两端顶点相同）的两块互为邻居（与雪花/筝形同一套 edge_map 法）
-	adjacency.resize(tiles.size())
-	for i in range(tiles.size()):
-		adjacency[i] = []
-	var edge_map: Dictionary = {}
-	for i in range(tiles.size()):
-		var tt: Array = tiles[i]
-		for k2 in range(4):
-			var v1i: int = tt[k2]
-			var v2i: int = tt[(k2 + 1) % 4]
-			var ekey: String = "%d,%d" % [mini(v1i, v2i), maxi(v1i, v2i)]
-			if not edge_map.has(ekey):
-				edge_map[ekey] = []
-			(edge_map[ekey] as Array).append(i)
-	for ekey2 in edge_map:
-		var own: Array = edge_map[ekey2]
-		if own.size() == 2:                       # 内部边：恰好两块共享；边界边只有一块
-			adjacency[own[0]].append(own[1])
-			adjacency[own[1]].append(own[0])
-
-	# ★ 边界角料：度 < 2 的瓷砖剔除（2026-11-24）。
-	#   起因：把窗口口径从「瓷砖中心在圆内」改成「四角全在圆内」之后（用户要消掉边界七个突起），
-	#   边界会剩下 1~3 块只挨着一条边的碎片（大档实测 3 块）。这种格子落一子立刻被提、
-	#   对局里毫无意义，视觉上还是斜插出来的一根尖刺 ⇒ 直接剔掉。
-	# ★ 2026-11-25：向日葵圆窗档把门槛提到 `nona_rim_min_deg`（默认 3）—— 只有 2 条边的格子
-	#   就是"斜插在盘沿上的单块"，圆窗裁出来的外圈里它一抓一大把，正是用户说的"边缘乱了"。
-	#   齐边档（box > 0）**不提高门槛**：那里的边界是一段直线，边上的格子天然只有 2~3 条边，
-	#   剔掉反而会在直线边上啃出缺口。
-	var min_deg: int = 2
-	if box <= 0:
-		if dim == 9:
-			min_deg = nona_rim_min_deg
-		elif dim == 7:
-			min_deg = hepta_rim_min_deg
-	var dropped: int = _hepta_drop_low_degree(min_deg, min_deg > 2)
-	if dropped > 0:
-		print("[ngrid] 边界角料剔除 ", dropped, " 块（度 < ", min_deg, "）")
-
-	board.clear()
-	for i in range(tiles.size()):
-		board[i] = Stone.EMPTY
+	_ngrid_gen._ngrid_build(dim, gammas, wc, radius, rot, def_gamma, box, min_corners)
 
 ## 七曜盘构建入口（dim=7 的薄包装，签名与泛化前一致）。
 func _hepta_build(gammas: Array, wc: Vector2, radius: float, rot: float = 0.0) -> void:
-	_ngrid_build(7, gammas, wc, radius, rot, _HEPTA_GAMMA)
+	_ngrid_gen._hepta_build(gammas, wc, radius, rot)
 
 ## 向日葵盘构建入口（dim=9）。`box > 0` 走齐边口径（见 `nona_box_clip`）。
 func _nona_build(gammas: Array, wc: Vector2, radius: float, rot: float = 0.0,
 		box: int = 0) -> void:
-	_ngrid_build(9, gammas, wc, radius, rot, _NONA_GAMMA, box, nona_window_min_corners)
+	_ngrid_gen._nona_build(gammas, wc, radius, rot, box)
 
 ## 迭代剔除度数 < `min_deg` 的瓷砖（边界碎片），同步重排 tiles/adjacency/tile_colors。
 ## 返回被剔除的总块数。
@@ -12513,85 +11570,18 @@ func _nona_build(gammas: Array, wc: Vector2, radius: float, rot: float = 0.0,
 ##   剔掉一层，新露出的盘沿同样如此。
 ## @param once false = 循环到稳定（旧口径，min_deg=2 时的行为，逐字未变）。
 func _hepta_drop_low_degree(min_deg: int, once: bool = false) -> int:
-	if once:
-		var t: int = _hepta_drop_below(min_deg)
-		# 之后按「度 < 2」循环到稳定：0 度块画不出来、1 度块落一子就被提，必须清干净。
-		# 这一轮不会连锁吃光盘面（度 0/1 的是孤枝，剔掉不会让度 3 的块变成度 1）。
-		while true:
-			var d2: int = _hepta_drop_below(2)
-			if d2 == 0:
-				return t
-			t += d2
-	var total := 0
-	while true:
-		var d: int = _hepta_drop_below(min_deg)
-		if d == 0:
-			return total
-		total += d
-	return total
+	return _ngrid_gen._hepta_drop_low_degree(min_deg, once)
 
 
 ## 单轮：删掉度 < `deg` 的块并重排三个数组，返回删除数（不再回头检查新边界）。
 func _hepta_drop_below(deg: int) -> int:
-	var keep: Array[int] = []
-	for i in tiles.size():
-		if adjacency[i].size() >= deg:
-			keep.append(i)
-	if keep.size() == tiles.size():
-		return 0
-	var removed: int = tiles.size() - keep.size()
-	var remap: Dictionary = {}
-	for ni in keep.size():
-		remap[keep[ni]] = ni
-	var new_tiles: Array = []
-	var new_colors: Array[Color] = []
-	var new_adj: Array = []
-	for oi in keep:
-		new_tiles.append(tiles[oi])
-		new_colors.append(tile_colors[oi])
-		var lst: Array = []
-		for nb in adjacency[oi]:
-			if remap.has(nb):
-				lst.append(int(remap[nb]))
-		new_adj.append(lst)
-	tiles = new_tiles
-	tile_colors = new_colors
-	adjacency = new_adj
-	# ★ 顶点压缩（2026-12-02）：被剔掉的块会把它们的顶点**留在 `vertices` 里变成孤立点**，
-	#   而 `_board_bbox()` / `_adapt_to_screen` 的缩放与布局、盘边 `_rebuild_board_panel`
-	#   都是遍历**整个 vertices 数组**的 ⇒ 孤立点会把包围盒撑到盘外、把缩放基准与
-	#   视觉中心一起拽偏。小档（9×9）剔得比例最大，偏移就最明显
-	#   —— 这正是用户报的「9*9 盘不在中心」。这里重新编号、丢弃孤立点，保证 vertices ⊆ 盘面。
-	var vmap: Dictionary = {}
-	var nv: Array[Vector2] = []
-	for i in tiles.size():
-		var ids: Array = tiles[i]
-		var nids: Array[int] = []
-		for vid in ids:
-			if not vmap.has(vid):
-				vmap[vid] = nv.size()
-				nv.append(vertices[vid])
-			nids.append(int(vmap[vid]))
-		tiles[i] = nids
-	vertices = nv
-	return removed
+	return _ngrid_gen._hepta_drop_below(deg)
 
 ## 七曜盘生成：固定档 = 等相位 γ=0.35（7 重对称；**没有**盘心七角星，见 `_HEPTA_GAMMA`），
 ## 半径由 `_hepta_build_fitted()` 二分开环 + 闭环修正到 `_hepta_target` 格。
 ## 随机档（尺寸槽位 = RANDOM，或菜单「七曜随机」）改走 `_generate_hepta_random()`。
 func generate_hepta() -> void:
-	if _is_random_board():
-		_generate_hepta_random()
-		return
-	# ★ 2026-12-02：必须走 fitted（剔盘沿块之后格数会少一截），且**居中**。
-	#   居中：γ=0.35 时原点不是中央胞的对称中心 ⇒ 圆窗以原点为心裁出来的盘，重心偏离原点；
-	#   大档看不出，小档（9×9）半径小，透出来的偏心就很明显（用户口令「9*9 盘不在中心」）。
-	var radius: float = _hepta_build_fitted([], Vector2.ZERO, 0.0, _hepta_target)
-	_center_board_on_origin()
-	_cube_star_tiles = _hepta_star_current()
-	print("生成七曜棋盘(七格网) 目标 ", _hepta_target, " 实际 ", tiles.size(), " 落子格（半径 ",
-		snappedf(radius, 0.001), "，奇异交点 ", _hepta_last_singular,
-		"），星位：", _cube_star_tiles.size())
+	_ngrid_gen.generate_hepta()
 
 ## 七曜盘「随机」档：按密铺规则现造一张全新的七重密铺（不是换窗口切固定那张）。
 ## 三个随机源（与雪花随机档同构）：
@@ -12601,29 +11591,7 @@ func generate_hepta() -> void:
 ##      7 重密铺转 2π/7 即覆盖全部不同朝向，所以 rot ∈ [0, 2π/7)；
 ##   ③ **取景偏心 wc**：圆窗圆心沿随机方向挪开 偏心系数×半径（`random_window_offset`）。
 func _generate_hepta_random() -> void:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = _rand_seed
-	var target: int = _random_shape_target(rng)
-	_rand_target = target
-	var gammas: Array = _random_heptagrid_gammas(rng)
-	var rot: float = rng.randf() * (TAU / 7.0)
-
-	# 半径：先按同心圆窗估一次，定出偏心量后再带着偏心重估一次（收敛到目标格数）
-	var radius: float = _fit_heptagrid_radius(gammas, Vector2.ZERO, target, rot)
-	var dir := Vector2(rng.randf_range(-1.0, 1.0), rng.randf_range(-1.0, 1.0))
-	if dir.length_squared() < 1e-9:
-		dir = Vector2(1.0, 0.0)
-	var wc: Vector2 = dir.normalized() * (random_window_offset * radius)
-	# 带偏心重估半径，并用闭环把「剔盘沿块之后少掉的那一截」补回来（同固定档）
-	radius = _hepta_build_fitted(gammas, wc, rot, target)
-
-	var dropped := _prune_to_largest_component()
-	_center_board_on_origin()          # 随机 γ 会把整盘平移走，星位/判据都以原点为准
-	_cube_star_tiles = _hepta_star_current()
-	print("生成随机七曜棋盘(七格网) 种子=", _rand_seed, " 目标=", target, " 实际=", tiles.size(),
-		" 落子格（半径=", snappedf(radius, 0.01), " 偏心=", snappedf(wc.length(), 0.01),
-		" 朝向=", snappedf(rad_to_deg(rot), 1), "° 剔掉孤块=", dropped,
-		"），星位：", _cube_star_tiles.size())
+	_ngrid_gen._generate_hepta_random()
 
 ## 七格网随机相位：前 6 个自由随机，第 7 个按 de Bruijn「和条件」反解。
 ## 守住与固定盘**同一个 Σγ 小数部分**，随机盘才落在同一类七重密铺里（局部构型谱一致）。
@@ -12632,35 +11600,24 @@ func _generate_hepta_random() -> void:
 ## ★ 那个小数部分**从 `_HEPTA_GAMMA` 现算**，绝不写死常数：写死之后改相位就会让随机盘
 ##   与固定盘落到不同类别，而且这种不一致**静默**（不报错，只是局部构型谱变了）。
 func _random_heptagrid_gammas(rng: RandomNumberGenerator) -> Array:
-	return _random_ngrid_gammas(7, _HEPTA_GAMMA, rng)
+	return _ngrid_gen._random_heptagrid_gammas(rng)
 
 ## 二分搜索「窗口内格数最接近 target」的半径（格数随半径单调不减 → 可二分）。
 ## 网格是按需生成的（半径直接决定枚举范围），每轮重新生成再数，与 _fit_octagrid_radius 同法。
 ## dim=7 七曜 / dim=9 向日葵 共用。
 func _fit_ngrid_radius(dim: int, gammas: Array, wc: Vector2, target: int,
 		rot: float, def_gamma: float, min_corners: int = 4) -> float:
-	var lo := 0.5
-	var hi := 24.0
-	for _b in 26:
-		var mid: float = (lo + hi) * 0.5
-		if (_ngrid_tiles(dim, mid, gammas, wc, rot, def_gamma, 0, min_corners)["tiles"] as Array).size() < target:
-			lo = mid
-		else:
-			hi = mid
-	# hi = 刚好够、lo = 差一点；取离目标更近的那个
-	var n_hi: int = (_ngrid_tiles(dim, hi, gammas, wc, rot, def_gamma, 0, min_corners)["tiles"] as Array).size()
-	var n_lo: int = (_ngrid_tiles(dim, lo, gammas, wc, rot, def_gamma, 0, min_corners)["tiles"] as Array).size()
-	return hi if absi(n_hi - target) <= absi(n_lo - target) else lo
+	return _ngrid_gen._fit_ngrid_radius(dim, gammas, wc, target, rot, def_gamma, min_corners)
 
 func _fit_heptagrid_radius(gammas: Array, wc: Vector2, target: int, rot: float = 0.0) -> float:
-	return _fit_ngrid_radius(7, gammas, wc, target, rot, _HEPTA_GAMMA)
+	return _ngrid_gen._fit_heptagrid_radius(gammas, wc, target, rot)
 
 func _fit_nona_radius(gammas: Array, wc: Vector2, target: int, rot: float = 0.0) -> float:
-	return _fit_ngrid_radius(9, gammas, wc, target, rot, _NONA_GAMMA, nona_window_min_corners)
+	return _ngrid_gen._fit_nona_radius(gammas, wc, target, rot)
 
 ## 指标盒口径下某半宽对应的格数（`_fit_ngrid_box` 的探针，单独提出来免得三处各写一遍）。
 func _ngrid_box_count(dim: int, gammas: Array, rot: float, def_gamma: float, box: int) -> int:
-	return (_ngrid_tiles(dim, 0.0, gammas, Vector2.ZERO, rot, def_gamma, box)["tiles"] as Array).size()
+	return _ngrid_gen._ngrid_box_count(dim, gammas, rot, def_gamma, box)
 
 ## 二分「指标盒半宽」使格数最接近 target（格数随 box 单调不减 ⇒ 可二分）。
 ## 与 `_fit_ngrid_radius()` 同法，只是自由变量从圆半径换成盒半宽。
@@ -12668,26 +11625,10 @@ func _ngrid_box_count(dim: int, gammas: Array, rot: float, def_gamma: float, box
 ##   调用方打印的「目标/实际」出现几十的差是正常的，不是 bug。
 func _fit_ngrid_box(dim: int, gammas: Array, target: int, rot: float,
 		def_gamma: float) -> int:
-	var lo := 1
-	var hi := 24
-	for _b in 8:
-		var mid: int = (lo + hi) / 2
-		if _ngrid_box_count(dim, gammas, rot, def_gamma, mid) < target:
-			lo = mid + 1
-		else:
-			hi = mid
-	# hi = 刚好够、hi−1 = 差一点；邻域里取最接近的（含 hi+1，防止阶梯正好跨过目标）
-	var best_k := maxi(hi, 1)
-	var best_err := 1 << 30
-	for k in range(maxi(hi - 1, 1), hi + 2):
-		var err: int = absi(_ngrid_box_count(dim, gammas, rot, def_gamma, k) - target)
-		if err < best_err:
-			best_err = err
-			best_k = k
-	return best_k
+	return _ngrid_gen._fit_ngrid_box(dim, gammas, target, rot, def_gamma)
 
 func _fit_nona_box(gammas: Array, target: int, rot: float = 0.0) -> int:
-	return _fit_ngrid_box(9, gammas, target, rot, _NONA_GAMMA)
+	return _ngrid_gen._fit_nona_box(gammas, target, rot)
 
 ## 造向日葵盘 + **格数闭环修正**：先按目标二分半径，再按 sqrt(目标/实际) 修正重造（最多 4 轮）。
 ## 为什么要闭环：`_ngrid_build()` 末尾会剔掉盘沿碎块（`nona_rim_min_deg`），剔完格数就比目标少一截；
@@ -12695,25 +11636,7 @@ func _fit_nona_box(gammas: Array, target: int, rot: float = 0.0) -> int:
 ## ★ 必须记住"最接近的那一轮"：格数是阶梯函数，末轮按 sqrt 修正后可能反而更远，
 ##   只看最后一轮会留下一个明明能造得更好的盘（只多花一次构建）。
 func _nona_build_fitted(gammas: Array, wc: Vector2, rot: float, target: int) -> float:
-	var radius: float = _fit_nona_radius(gammas, wc, target, rot)
-	var best_r: float = radius
-	var best_err: int = 1 << 30
-	var tol: int = maxi(3, int(roundf(float(target) * 0.02)))
-	for _pass in 4:
-		_nona_clear()
-		_nona_build(gammas, wc, radius, rot)
-		var err: int = absi(tiles.size() - target)
-		if err < best_err:
-			best_err = err
-			best_r = radius
-		if err <= tol:
-			return radius
-		radius *= sqrt(float(target) / float(maxi(tiles.size(), 1)))
-	if best_err < absi(tiles.size() - target):
-		_nona_clear()
-		_nona_build(gammas, wc, best_r, rot)
-		return best_r
-	return radius
+	return _ngrid_gen._nona_build_fitted(gammas, wc, rot, target)
 
 
 ## 造七曜盘 + **格数闭环修正**（与 `_nona_build_fitted()` 同法，2026-12-02 新增）。
@@ -12721,62 +11644,18 @@ func _nona_build_fitted(gammas: Array, wc: Vector2, rot: float, target: int) -> 
 ## 而 `_fit_heptagrid_radius()` 数的是**剔之前**的块数 ⇒ 不闭环就会长期少几十格。
 ## ★ 与向日葵同一纪律：必须记住"最接近的那一轮"，格数是阶梯函数，末轮按 sqrt 修正可能反而更远。
 func _hepta_build_fitted(gammas: Array, wc: Vector2, rot: float, target: int) -> float:
-	var radius: float = _fit_heptagrid_radius(gammas, wc, target, rot)
-	var best_r: float = radius
-	var best_err: int = 1 << 30
-	var tol: int = maxi(3, int(roundf(float(target) * 0.03)))
-	for _pass in 5:
-		_hepta_clear()
-		_hepta_build(gammas, wc, radius, rot)
-		var err: int = absi(tiles.size() - target)
-		if err < best_err:
-			best_err = err
-			best_r = radius
-		if err <= tol:
-			return radius
-		radius *= sqrt(float(target) / float(maxi(tiles.size(), 1)))
-	if best_err < absi(tiles.size() - target):
-		_hepta_clear()
-		_hepta_build(gammas, wc, best_r, rot)
-		return best_r
-	return radius
+	return _ngrid_gen._hepta_build_fitted(gammas, wc, rot, target)
 
 ## dim 重网格盘星位：中心 1 块 + dim 个扇区（每个 2π/dim）里各自最远的 1 块 → 恒 dim+1 个标记点。
 ## 与 `_snow_star_current()` 同一套扇区法，扇区数 = 盘的旋转重数（七曜 7 / 向日葵 9）。
 func _ngrid_star_current(dim: int) -> Array[int]:
-	var best: Array[int] = []
-	var best_d: Array[float] = []
-	for _i in dim:
-		best.append(-1)
-		best_d.append(-1.0)
-	var center_id := -1
-	var center_d := INF
-	for k in tiles.size():
-		var tt: Array = tiles[k]
-		if tt.size() < 3:
-			continue
-		var c: Vector2 = _tile_center_quick(tt)
-		var d: float = c.length()
-		if d < center_d - 1e-9:
-			center_d = d
-			center_id = k
-		var sec: int = posmod(int(roundi((c.angle() + PI) / (TAU / float(dim)))), dim)
-		if d > best_d[sec]:
-			best_d[sec] = d
-			best[sec] = k
-	var pts: Array[int] = []
-	if center_id >= 0:
-		pts.append(center_id)
-	for i in dim:
-		if best[i] >= 0 and best[i] != center_id:
-			pts.append(best[i])
-	return pts
+	return _ngrid_gen._ngrid_star_current(dim)
 
 func _hepta_star_current() -> Array[int]:
-	return _ngrid_star_current(7)
+	return _ngrid_gen._hepta_star_current()
 
 func _nona_star_current() -> Array[int]:
-	return _ngrid_star_current(9)
+	return _ngrid_gen._nona_star_current()
 
 ## 向日葵盘生成：固定档 = 等相位 γ=0.5（9 重对称 + **盘心正九角星**，见 `_NONA_GAMMA`），
 ## 取景由 `_fit_nona_box()`（齐边，见 `nona_box_clip`）或 `_fit_nona_radius()`（圆窗）二分到 `_nona_target` 格。
@@ -12784,34 +11663,14 @@ func _nona_star_current() -> Array[int]:
 ##   菜单里没有「向日葵随机」，`_generate_nona_random()` 整族删除，本函数**不判** `_is_random_board()`
 ##   （万一有人从旧棋谱 / 命令行把 `board_size` 置成 RANDOM，也只是照造这张固定盘，不再走随机分支）。
 func generate_nona() -> void:
-	_nona_clear()
-	if nona_box_clip:
-		var box: int = _fit_nona_box([], _nona_target, 0.0)
-		_nona_build([], Vector2.ZERO, 0.0, 0.0, box)
-		_cube_star_tiles = _nona_star_current()
-		print("生成向日葵棋盘(九格网·齐边) 目标 ", _nona_target, " 实际 ", tiles.size(),
-			" 落子格（指标盒 ±", box, "，奇异交点 ", _nona_last_singular,
-			"），星位：", _cube_star_tiles.size())
-		return
-	var radius: float = _nona_build_fitted([], Vector2.ZERO, 0.0, _nona_target)
-	_cube_star_tiles = _nona_star_current()
-	print("生成向日葵棋盘(九格网) 目标 ", _nona_target, " 实际 ", tiles.size(), " 落子格（半径 ",
-		snappedf(radius, 0.001), "，奇异交点 ", _nona_last_singular,
-		"），星位：", _cube_star_tiles.size())
+	_ngrid_gen.generate_nona()
 
 ## dim 格网随机相位：前 dim−1 个自由随机，最后一个按 de Bruijn「和条件」反解，
 ## 让 Σγ 的小数部分恒等于固定盘那一个值 ⇒ 随机盘与固定盘落在**同一类** dim 重密铺里
 ## （局部构型谱一致）。★ 那个小数部分从 `def_gamma` 现算，绝不写死常数 ——
 ## 写死之后改相位就会让随机盘与固定盘悄悄落到不同类别，而且**静默**（不报错）。
 func _random_ngrid_gammas(dim: int, def_gamma: float, rng: RandomNumberGenerator) -> Array:
-	var gs: Array = []
-	var s := 0.0
-	for _k in dim - 1:
-		var g: float = rng.randf()
-		gs.append(g)
-		s += g
-	gs.append(posmod(posmod(def_gamma * float(dim), 1.0) - s, 1.0))
-	return gs
+	return _ngrid_gen._random_ngrid_gammas(dim, def_gamma, rng)
 
 
 ## 自检（--heptatest）：七曜盘数学健全性 + 三档格数 + 随机档 —— 一条命令钉死全部判据。
@@ -14102,6 +12961,10 @@ func _on_area_input(viewport, event, shape_idx):
 ##   place_stone）零改动。内核侧逐字未动，只加了 `host.` 前缀。
 var _rk: RulesKernel
 var _penrose_gen: BoardPenroseGen = null
+var _cube_gen: BoardCubeGen = null
+var _kite_gen: BoardKiteGen = null
+var _ngrid_gen: BoardNgridGen = null
+var _net: OnlineNet = null
 
 func get_neighbors(tile_id: int) -> Array:
 	return _rk.get_neighbors(tile_id)
@@ -23216,128 +22079,19 @@ var _ready_hint: Label = null
 
 ## 黑白互换（`Stone` 只有 EMPTY/BLACK/WHITE 三值，EMPTY 不参与）。
 func _opposite_stone(c: int) -> int:
-	return Stone.WHITE if c == Stone.BLACK else Stone.BLACK
+	return _net._opposite_stone(c)
 
 
 func _is_net_server() -> bool:
-	# 仅表示「本端是否为权威方（房主）」；
-	# 与 _net_connected（是否处于已连接对局）解耦，避免 _on_peer_joined 里出现
-	# 「要先 _net_connected 才设 _net_connected」的循环依赖。
-	# ★ 2026-09-30 §24 第 5 步：原先这里是 `if _chan != null: return _is_host`，
-	#   兜底才是 `multiplayer.is_server()`（ENet）。自建中继 / ENet 双双下线后
-	#   **只剩通道一条路**，而且 Steam 侧从来没有 `MultiplayerPeer`（P2P 是我们自己读包）
-	#   ⇒ 兜底那一行是**永远走不到**的代码（留着会让"权威怎么定"看起来有两个来源）。
-	return _is_host
+	return _net._is_net_server()
 
 func _can_local_play() -> bool:
-	if game_over or not _net_connected:
-		return false
-	if game_mode != ONLINE:
-		return true
-	if _net_phase != "playing":
-		return false   # 双方准备阶段，禁止落子/停手/认输
-	if _net_awaiting:
-		return false
-	# ★ 悔棋请求在飞时冻结一切行动：对方正在决定要不要撤，我方此时落子/停手/认输，
-	#   会让"退回到我上一手之前"这个语义当场失效（判据 `--undotest` ⑥ 盯着这条）。
-	if _undo_freeze:
-		return false
-	return current_player == _net_color
+	return _net._can_local_play()
 
 ## 启动联机：房主建大厅 / 加入进大厅（第 5 步后线上只剩 Steam P2P 一条通道）；
 ## 返回 false 表示失败（调用方应退出 _ready）。
 func _start_network() -> bool:
-	_is_host = GameConfig.is_host
-	# 抽签前的槽位：房主黑、加入方白。**真颜色由抽签定**（抽中谁选的盘谁执白，见
-	# `_host_start_game()`）；加入方这里只是占位，房主会在 `init` 里下发。
-	_net_color = Stone.BLACK if _is_host else Stone.WHITE
-	_net_phase = "waiting" if GameConfig.online else "playing"
-	# ★ 2026-12-07：联机**先停在等待页**（`waiting`）—— 对手到齐后由
-	#   `_on_peer_joined()`（房主）/ 收到 `init`（加入方）推进到 `ready`。
-	#   `--onlinetest` 单进程自环没有真实对端，它自己下面那个分支会显式改回 `playing`。
-	_ready_set = {}
-	# 选盘状态每局清空（铁律 8：清空点也是写点 —— 残留上一局的选盘会让"双方都选完了"假成立）
-	_board_pick = {}
-	_net_board_chosen = -1
-	_sized_tier = 1
-	# ★ 2026-09-30 §24 第 5 步删掉了这里的 5 行：`Matchmaking.server_url = …` 与四条
-	#   `NetworkManager.*.connect(…)`（peer_joined / peer_left / connected_to_host /
-	#   disconnected_from_host）—— 前者属于自建信令服，后者属于 ENet 直连，双双下线。
-	#   ⇒ 随之变成**死函数**的 `_on_peer_left` / `_on_net_connected` / `_on_net_disconnected`
-	#     也一并删了（它们原本只被这四行引用）；`_on_peer_joined` **保留** ——
-	#     Steam 侧的 `_on_relay_ready()` 会直接调它。
-	if "--steamnet" in _argv():
-		# Steam P2P 自环自检：**同一 Steam 账号、同一台机器**下把对端强制设为自己。
-		# ★ 为什么必须强制：实测（`--steamp2p`）同账号 `joinLobby` 自己建的房返回 OK，
-		#   但**成员数仍是 1** —— 一个 SteamID 在一个房里只算一个成员 ⇒ 「等对端加入」
-		#   这条路在单账号下永远不会成立；而 P2P **回环本身是通的**（发送返回 true、
-		#   自己的 readP2PPacket 能收到，只是来源 id 报 0）⇒ 指定对端即可跑通整条链路。
-		# ★★ **必须先初始化、再取自己的 id**：`my_id()` 在 `ensure_init()` 之前返回 **0**，
-		#    于是 peer_override=0（=不覆盖）⇒ 自检退化成"等第二个成员"⇒ 永远等不到
-		#    ⇒ 进程挂死到被 timeout 杀；而 stdout 走管道是块缓冲，被杀时不 flush
-		#    ⇒ **日志一个字都没有**，看起来像"代码根本没跑"。实测踩了这一脚。
-		_steamnet_active = true
-		if not SteamNet.ensure_init():
-			print("[steamnet] 环境不可用：state=%s reason=%s" % [SteamNet.state(), SteamNet.reason()])
-			print("[steamnet] 结论：失败 ✗（环境不可用 ≠ 代码坏；请先开 Steam 客户端并登录）")
-			get_tree().quit()
-			return false
-		_steam_peer_override = SteamNet.my_id()
-		if _steam_peer_override == 0:
-			print("[steamnet] 结论：失败 ✗（初始化后仍拿不到自己的 SteamID64）")
-			get_tree().quit()
-			return false
-		print("[steamnet] 自检：Steam 自环模式（对端强制为自己 =%d）" % _steam_peer_override)
-		_steamnet_watchdog()
-	if "--onlinetest" in _argv():
-		# 单进程自环：跳过真实网络，直接模拟已连接（仅用于离线自检 _apply_action 路径）
-		_net_connected = true
-		_peer_white = 1
-		# ★ 2026-12-07：没有真实对端 ⇒ 不进等待页（`_can_local_play()` 要求 playing）
-		_net_phase = "playing"
-		print("联机自检：跳过真实网络，进入自环模式")
-		return true
-	var err: int
-	if _use_steam():
-		# Steam P2P（第 2 步）：NAT 穿透由 Steam 自己做，不需要我们运维中继服务器。
-		# ★ 房主的 lobby_id 是**异步回调**给的 ⇒ 本函数返回 true 时它可能还是 0，
-		#   这不是错误 —— 房间号要在 `_on_steam_lobby_ready()` 里回填（见那里的说明）。
-		var sa := _steam_arg()
-		var st := SteamTransport.new()
-		add_child(st)
-		st.relay_ready.connect(_on_relay_ready)
-		st.message_received.connect(_on_relay_message)
-		st.relay_failed.connect(_on_relay_failed)
-		st.lobby_ready.connect(_on_steam_lobby_ready)
-		# ★ 语音入站（2026-11-01）：只连**基类**那条信号 —— 将来再加通道时这一段零改动。
-		st.voice_received.connect(_on_voice_packet_in)
-		err = st.start(int(sa["lobby"]), str(sa["role"]), int(sa["peer"]))
-		if err != OK:
-			st.queue_free()
-			GameConfig.connection_error = "Steam 联机启动失败：%s（%s）" % [SteamNet.state(), SteamNet.reason()]
-			printerr("联机启动失败：", GameConfig.connection_error)
-			GameConfig.online = false
-			Transition.change_scene("res://game/menu.tscn")
-			return false
-		_chan = st
-		print("联机启动（Steam P2P）：", sa["role"], " | lobby=", sa["lobby"], " | peer_override=", sa["peer"])
-		# ★ 2026-12-07：把「等对手」变成屏幕上看得见的一屏（用户口令）。
-		#   房间号由 `lobby_ready` 异步回填 ⇒ 本屏先显示"申请中"，`_on_steam_lobby_ready()`
-		#   里再刷新一次（两处都调 `_refresh_wait_overlay()`，状态只有一个真源）。
-		_show_wait_overlay()
-		return true
-	# ★★ 2026-09-30 §24 第 5 步：这里原本还有两路 ——
-	#   ① `if _use_relay():` 自建 TCP 中继（`RelayTransport` + `Matchmaking.relay_host/port`）；
-	#   ② 兜底的 ENet 直连（`NetworkManager.create_server / join_server`）。
-	#   两条都随「删除自建联机代码」一起删掉了，所以走到这里 = **没有任何可用通道**。
-	#   ★ 必须**显式报错回菜单**，不能静默返回 true：静默的话进程会停在"等初始盘面"，
-	#     看起来像网络卡住（本工程在 `--steamnet` 看门狗那里踩过同一类坑：
-	#     失败不打印 ⇒ 下游只能看到"没结论"，不知道卡在哪一步）。
-	GameConfig.connection_error = "联机启动失败：未指定联机方式（第 5 步后线上只有 Steam P2P 一条通道）"
-	printerr("联机启动失败：", GameConfig.connection_error)
-	GameConfig.online = false
-	Transition.change_scene("res://game/menu.tscn")
-	return false
+	return _net._start_network()
 
 
 ## 是否走 Steam P2P。
@@ -23345,53 +22099,13 @@ func _start_network() -> bool:
 ##   能独立验证，不必等第 3 步的菜单 UI。第 3 步的菜单「联机方式」接上后走的是
 ##   **同一条分支** —— 菜单只需产出同样的那个字典（`_steam_arg()`）。
 func _use_steam() -> bool:
-	return not _steam_arg().is_empty()
+	return _net._use_steam()
 
 
 ## Steam 路径的启动参数：`{"role": "host"|"guest", "lobby": int, "peer": int}`。
 ## 空字典 = 不走 Steam。`peer` 非 0 只有自检用（见 `SteamTransport.start` 的 peer_override）。
 func _steam_arg() -> Dictionary:
-	# ★ `--onlinetest`（单进程自环，**不进网络**）显式返回空：它把 `mode` 置成 ONLINE
-	#   （见 `_ready()` 开头的预处理），不排除就会命中下面那条菜单路径 ⇒ `_use_steam()` 为真。
-	#   眼下虽然被 `_start_network()` 里那个 `--onlinetest` 分支抢先 `return true` 兜住，
-	#   但那是**靠分支顺序**兜住的 —— 顺序一变就静默分叉，所以判据要写在判据自己身上。
-	if "--onlinetest" in _argv():
-		return {}
-	for a in _argv():
-		if a == "--steamhost":
-			return {"role": "host", "lobby": 0, "peer": _steam_peer_override}
-		if a == "--steamnet":
-			# 自检：同机同账号自环（对端强制为自己，见 _start_network 里的说明）
-			return {"role": "host", "lobby": 0, "peer": _steam_peer_override}
-		if a.begins_with("--steamjoin="):
-			# ⚠️ 解析失败（用户输错）时 lobby 会是 0 ⇒ 交给 SteamTransport 判错并给提示，
-			#    不要在这里静默退化成"当房主"（那种错法最难查）。
-			return {"role": "guest", "lobby": int(a.split("=", true, 1)[1]), "peer": 0}
-	# ★★ 菜单路径（§21 第 3 步）：命令行没给参数时读 `GameConfig` —— **两边产出同一个字典**，
-	#   所以 `_start_network()` 的第三路与 `SteamTransport` 一个字都不用改。
-	# ★★ 两个条件**一个都不能少**（2026-09-30 §24 追修，P0 实测）：`mode` 回答"这一局
-	#   **是不是**联机"，`net_channel` 回答"联机**走哪条通道**" —— 两者正交，只认一边必然误判另一边。
-	#   · 只认 `net_channel`（首版写法）的代价：第 5 步后通道**恒为** `CHAN_STEAM`（自建档已删）
-	#     ⇒ 判据恒真 ⇒ **单机/人机局**与**全部游戏侧自检**都被 `_ready()` 的预处理改写成
-	#     ONLINE + Steam。Steam 客户端在跑时**真的建了个大厅**（`--hatdead` 实测建了 lobby，
-	#     之后卡在"等对端"，退出时 `Stalled cross-thread pipe` ⇒ exit=1）；
-	#     不在跑时自检**整条不跑**（日志零判据行）而 `exit` 仍是 0 ——
-	#     `--captest` / `--gridtest` / `--randtest` / `--cubetest` 就是这样假绿过去的。
-	#   · 只认 `mode` 的代价：菜单里选了 Steam 但没点"进入对局"时会被当成联机（同类静默分叉）。
-	#   ★ `mode` 是**安全**的那一半：它由菜单在同一个必经点写（`_push_board_choice()` 旁，
-	#     见 `menu.gd::_host_enter_game()` / `_steam_join_by_id()` / `_start_from_setup()`），
-	#     铁律 8"一处写、一处读"。自检/直接启动 `game.tscn` 时它是 `-1` ⇒ 天然不联机。
-	#   ⇒ 结构守卫 **S33** 钉的就是下面这一行（少写一半立即红）。
-	if GameConfig.mode == GameConfig.ONLINE and GameConfig.net_channel == GameConfig.CHAN_STEAM:
-		var as_host: bool = GameConfig.is_host
-		return {
-			"role": "host" if as_host else "guest",
-			# 房主侧 lobby 恒 0（id 由 `createLobby` 的异步回调给出，见 `_on_steam_lobby_ready`）；
-			# 加入方必须带真实 id —— 为 0 时 `SteamTransport.start()` 会判错，不会静默当房主。
-			"lobby": 0 if as_host else GameConfig.steam_lobby,
-			"peer": _steam_peer_override,
-		}
-	return {}
+	return _net._steam_arg()
 
 
 ## 房主侧「拿到房间号」的时刻 —— **早于** `relay_ready()`。
@@ -23400,141 +22114,21 @@ func _steam_arg() -> Dictionary:
 ##   房主进对局后"房间号先空着、随后回填"是**正常**行为，不是 bug。
 ##   （第 3 步的菜单/大厅 UI 要挂在 `SteamTransport.lobby_ready` 上。）
 func _on_steam_lobby_ready(lobby_id: int) -> void:
-	# 房主显示 4 位短码（菜单建房时写进 lobby data）；读不到才退回 lobby_id
-	var short: String = String(SteamNet.lobby_get_data(lobby_id, SteamNet.LOBBY_CODE_KEY))
-	GameConfig.invite_code = short if short != "" else str(lobby_id)
-	_update_hud()
-	_refresh_wait_overlay()      # 等待页上的房间号/邀请按钮在这一刻才派生得出（见 `_refresh_wait_overlay()`）
-	# ★ 联机大厅（2026-10-01）：房主把自己的标识写进 lobby data，陌生人浏览大厅时读到并显示。
-	#   只有房主写（加入方不建房、没有 lobby 可写）。`game` 是浏览时的过滤键（SteamNet.request_lobby_list）。
-	SteamNet.lobby_set_data(lobby_id, SteamNet.LOBBY_GAME_KEY, SteamNet.LOBBY_GAME_TAG)
-	SteamNet.lobby_set_data(lobby_id, SteamNet.LOBBY_NAME_KEY, SteamNet.my_persona())
-	SteamNet.lobby_set_data(lobby_id, SteamNet.LOBBY_RECORD_KEY, GameConfig.record_str())
-	# ★ 固定前缀的一行，便于自动化核对（阴性对照仪也靠它）
-	print("[steamnet] 房间号 lobby_id=", lobby_id)
+	_net._on_steam_lobby_ready(lobby_id)
 
 
 ## `--steamnet` 自检的判据体。**在收到房主初始盘面之后**才跑 —— 因为那一刻已经覆盖了
 ## 建房 → lobby_id → P2P 回环 → 解码 → `_apply_snapshot` → `_net_connected` 整条链，
 ## 是最有牙齿的位置（前面每一步断了都到不了这里）。
 func _steam_net_selftest_finish() -> void:
-	print("[steamnet] ---- 判据 ----")
-	var checks: Array = []
-
-	# ★★ 判据名的格式纪律（**必须遵守，否则这条红读不出来**）：
-	#   名字里**不许用全角括号**，用 `｜` 分隔 —— 阴性对照仪靠 `line.split("（")[0]`
-	#   切出"哪一条判据红了"，名字里带全角括号会把尾巴切掉，于是那条红退化成
-	#   「无编号判据红，看结论」（第 1 步 `②a` / `④c` 就是这么被吞掉理由的，本轮又犯一次）。
-	#   ★ 这条纪律现在有**静态守卫**：struct_guard.py 的 S26 扫 `append(["…` 里的第一段字符串。
-	checks.append(["① 通道是 SteamTransport｜第三路真的接上了，不是退回中继/ENet",
-			_chan is SteamTransport, "类型=%s" % ("SteamTransport" if _chan is SteamTransport else str(_chan))])
-	var st: SteamTransport = _chan as SteamTransport
-	checks.append(["② 通道已就绪 is_live()", st != null and st.is_live(),
-			"is_live=%s" % str(st != null and st.is_live())])
-	var lid := st.get_lobby_id() if st != null else 0
-	checks.append(["③ 拿到有效 lobby_id｜建房回调真的回来了", lid != 0, "lobby_id=%d" % lid])
-	var my := SteamNet.my_id()
-	checks.append(["④ 对端是自己｜证明 peer_override 生效｜同账号自环",
-			st != null and st.get_peer() == my, "peer=%d 自己=%d" % [
-					st.get_peer() if st != null else -1, my]])
-	# ★⑤ 最有牙齿的一条：初始盘面**真的经 P2P 回环被应用了** ——
-	#   发送 / 编码 / Steam 投递 / 读取 / 解码 / 应用，任何一环断了都到不了这里。
-	#   ⚠️ 口径必须是 `_init_applied`（只在收到 init 那一刻置真），**不能**读 `_net_connected`：
-	#     后者是双向语义，房主在 `_on_relay_ready() → _on_peer_joined()` 里就把它置真了 ——
-	#     实测（阴性对照 E3：收包全被过滤）卡在等盘面时它**依然是 true** ⇒ 读它 = 恒真式。
-	checks.append(["⑤ 初始盘面经 P2P 回环送达且已应用｜_init_applied 置真", _init_applied,
-			"_init_applied=%s _net_connected=%s 瓷砖=%d" % [
-					str(_init_applied), str(_net_connected), board.size()]])
-
-	# ⑥ 业务消息真往返：临时再发一条**自定义**消息（不经对局业务路径），断言收到
-	var got: Array = []
-	var cb := func(m: Dictionary) -> void:
-		got.append(str(m.get("m", "")))
-	if st != null:
-		st.message_received.connect(cb)
-		st.send_message({"m": "probe_steamnet", "n": 42})
-	var w := 0
-	while got.is_empty() and w < 180:
-		await get_tree().process_frame
-		w += 1
-	if st != null:
-		st.message_received.disconnect(cb)
-	checks.append(["⑥ 业务消息真往返｜发一条自定义消息，经 P2P 回环收到",
-			got.has("probe_steamnet"), "等待 %d 帧 收到=%s" % [w, str(got)]])
-
-	# ⑦ 房间号真的**回填进了配置** —— 第 3 步的菜单/大厅 UI 就挂在 `lobby_ready` 上。
-	# ★ 为什么必须单列一条：③ 读的是 `st.get_lobby_id()`（传输层内部状态），
-	#   本条读的是 `GameConfig.invite_code`（「信号 → 回调 → 回填」那一整条链路）。
-	#   把 `st.lobby_ready.connect(_on_steam_lobby_ready)` 摘掉、或在 `_on_steam_lobby_ready`
-	#   里把赋值删掉，**③ 照样绿** —— 只有本条会红。那种坏法在 UI 上的表现是
-	#   "房主进对局后房间号永远是空的"，而其它判据一片绿（静默失效）。
-	var lid_s := str(lid)
-	checks.append(["⑦ 房间号已回填 GameConfig.invite_code｜lobby_ready 信号真接到了 handler",
-			lid != 0 and GameConfig.invite_code == lid_s,
-			"invite_code=%s 期望=%s" % [GameConfig.invite_code, lid_s]])
-
-	# ⑦b 邀请好友按钮（2026-10-21 用户口令「在游戏里直接点击就能召唤 steam 邀请好友窗口」）：
-	#   房主建房后它必须**真的出现在 HUD 上且可点**。
-	#   ★ 为什么这条必须在这里（`--steamnet` 自环）而不是在 HUD 布局自检里：
-	#     它是**联机专属**控件，只有走到"房主 + 房间号已回"这一刻才该出现 ——
-	#     布局自检跑在本地档，永远看不到它（量不到 = 等于没有判据）。
-	#   ★ 先重派生一次再量：可见性的唯一写点是 `_update_hud() → _refresh_invite_btn()`，
-	#     判据要量的是**派生结果**，不是在别处手写一个 visible=true 来通过。
-	#   ⚠️ 必须排在下面 ⑧ 的阴性对照**之前**：`close_relay()` 会退房 ⇒ 房间号归零 ⇒
-	#     按钮按设计变成"不可点"，那时再量就是拿一个已失效的状态当被测物。
-	_update_hud()
-	var inv_exists: bool = _invite_btn != null and is_instance_valid(_invite_btn)
-	var inv_vis: bool = inv_exists and _invite_btn.visible
-	var inv_can: bool = inv_exists and not _invite_btn.disabled
-	checks.append(["⑦b 邀请好友按钮在房主态可见且可点｜用户口令的入口真的存在",
-			inv_exists and inv_vis and inv_can,
-			"存在=%s 可见=%s 可点=%s 房间号=%s 提示=%s" % [
-					str(inv_exists), str(inv_vis), str(inv_can),
-					GameConfig.invite_code,
-					(_invite_btn.tooltip_text if inv_exists else "")]])
-
-	# ⑧ 阴性对照：证明 ② 不是恒真（关掉之后必须转 false）
-	if st != null:
-		st.close_relay()
-	checks.append(["⑧ 关闭后 is_live() 转 false｜阴性对照：证明 ② 不是恒真",
-			st != null and not st.is_live(), "关闭后 is_live=%s" % str(st != null and st.is_live())])
-
-	var failed: Array = []
-	for c in checks:
-		var okc: bool = (c[1] is bool) and (c[1] as bool)
-		if not okc:
-			failed.append(str(c[0]))
-		print("[steamnet] %s %s（%s）" % [c[0], "✓" if okc else "✗", c[2]])
-	print("[steamnet] 判据 %d 条，失败 %d 条%s" % [checks.size(), failed.size(),
-			"" if failed.is_empty() else "：" + ", ".join(failed)])
-	print("[steamnet] 结论：", "通过 ✓" if failed.is_empty() and checks.size() > 0 else "失败 ✗")
-	get_tree().quit()
+	_net._steam_net_selftest_finish()
 
 
 ## `--steamnet` 的看门狗：任何一步卡住（等建房回调、等 P2P 回环）都**不许挂死到被 timeout 杀** ——
 ## 那时 stdout 的块缓冲整个丢失，日志里连一行判据都没有，看起来像"代码根本没跑"（实测踩过）。
 ## 到点强制打印结论再退出，把"卡在哪一步"变成一条**可读的红**。
 func _steamnet_watchdog() -> void:
-	await get_tree().create_timer(30.0).timeout
-	var lid := -1
-	var peer := -1
-	var live := false
-	if _chan is SteamTransport:
-		lid = (_chan as SteamTransport).get_lobby_id()
-		peer = (_chan as SteamTransport).get_peer()
-		live = _chan.is_live()
-	print("[steamnet] 看门狗：30 秒内没走完（卡在等建房回调 / 等 P2P 回环）")
-	print("[steamnet] 现场：_chan=%s｜lobby_id=%d｜peer=%d｜is_live=%s｜_init_applied=%s｜_net_connected=%s" % [
-			str(_chan), lid, peer, str(live), str(_init_applied), str(_net_connected)])
-	# ★★ 结论行的**前缀必须与主出口逐字一致**（`[steamnet] 结论：`）——
-	#   这个自检有**两个出口**（正常跑完 / 看门狗兜底），而下游解析器（阴性对照仪、
-	#   回归里的 grep）只认这一个前缀。首版写成「看门狗：… ⇒ 结论：失败 ✗」，
-	#   字符串里**不含** `[steamnet] 结论` ⇒ 对照仪当场报「?? 没找到结论行（自检没跑起来 /
-	#   进程挂了）」，把一条**明明打出来了的红**读成了"没有结论"（实测踩过）。
-	#   ⇒ 第 1 步那条教训的新面孔：**同一个自检有多条出口时，每条出口的格式必须与
-	#     解析器约定逐字一致**；多一条出口就要多验一次格式。
-	print("[steamnet] 结论：失败 ✗（看门狗超时：等建房回调 / 等 P2P 回环没走完）")
-	get_tree().quit()
+	_net._steamnet_watchdog()
 
 
 ## 发送本地动作到对端（server-authoritative）
@@ -23545,215 +22139,31 @@ func _steamnet_watchdog() -> void:
 ##   「所有动作都经 `_chan`」不再有例外 ⇒ 双路判断与两个 `@rpc` 一并删除
 ##   （删 `@rpc` 的依据：它们的**唯一**调用者就是刚删掉的那两行，全工程再无引用）。
 func _net_send_action(action: Dictionary) -> void:
-	if not _net_connected:
-		print("未连接到对局，无法发送动作")
-		return
-	if _chan == null:
-		# 通道未建立 ⇒ **不许退回"本地应用"**：那会让两端状态**静默分叉**（最难查的一类）。
-		# 显式报错、丢弃动作。`--onlinetest` 自环虽然满足 `_net_connected=true` 却没有通道，
-		# 但它从来不走本函数（判据里直接调 `_apply_action`），所以不受影响。
-		printerr("对局通道未建立，动作被丢弃：", action)
-		return
-	# 房主本地即权威 → 应用 + 发给对端；加入方发给房主等待回放
-	if _is_host:
-		# ★ 2026-11-03：**先归一化再应用/广播** —— 「随机」哨兵只在这里变成具体盘 id，
-		#   广播出去的也是那一份（否则加入方会自己再掷一次，见 `_normalize_net_action()`）。
-		var a: Dictionary = _normalize_net_action(action)
-		_apply_action(a)
-		_chan.send_message({"m": "apply", "action": a})
-	else:
-		_net_awaiting = true
-		_chan.send_message({"m": "request", "action": action})
+	_net._net_send_action(action)
 
 ## ====== 对局通道（第 5 步后 = Steam P2P）======
 ## 通道只负责把消息原样送到对端；权威判定 / 回放 / 校验仍全部在本文件。
 ## ★ 函数名保留 `relay_*` 前缀：它是 `NetChannel` 基类的信号名（契约），改名要动基类与
 ##   `SteamTransport` 两侧，收益为零 —— 「中继」在这里只是历史词，不再是通道类型。
 func _on_relay_ready() -> void:
-	if _is_host:
-		# 通道就绪 ⇒ 等价于「对方已加入」，房主随即下发初始盘面。
-		# （`peer_id` 传 2 只是沿用中继时代的占位：真正用到的是 `_peer_white` 这个槽位，
-		#   而且通道**从不拿它做 RPC 目标** —— 证据见 `_on_peer_joined()` 的函数体。）
-		#   ★ 第 5 步后只有 Steam 一条通道，将来若把 2 改成别的值也**不该**改行为，
-		#     它只是个"非负数"占位（`_peer_white < 0` 才是"还没有对端"的判据）。
-		_on_peer_joined(2)
-	else:
-		print("[Chan] 已连上房主，等待初始盘面…")
-		_update_hud()
-		# 加入方的等待页从"正在连接房主"切到"已连上，等房主开局"（同一派生点）
-		_refresh_wait_overlay()
+	_net._on_relay_ready()
 
 func _on_relay_message(msg: Dictionary) -> void:
-	match msg.get("m", ""):
-		# ---- 悔棋协议（2026-10-02）：请求 / 回执，两条都不是"权威动作" ----
-		# ★ 刻意**不进** `_apply_action`/`_validate_action`：那套是"房主权威 → 直接执行"，
-		#   而悔棋是**双方同意**语义 —— 收到 req 不能自顾自地撤，必须先问本机玩家。
-		#   另起两个 m 值的原因就在这里（塞进 action 里就得给 `_validate_action` 加豁免，
-		#   那会让"回合校验"这层多出一个例外口子）。
-		"undo_req":
-			var asker: int = int(msg.get("color", -1))
-			if asker < 0 or asker == _net_color:
-				return
-			if _undo_pending_from >= 0:
-				return      # 本机也有请求在飞 → 双方各提各的会打成死循环，忽略后到的那条
-			_on_undo_req_received(asker)
-		"undo_res":
-			_on_undo_res_received(bool(msg.get("ok", false)), int(msg.get("target_color", -1)))
-		# ⚰️ 2026-11-02 墓碑（名字不许回收）：这里原有 `"emote"` 分支（收到对端表情 ⇒
-		#   `_play_emote(1, idx)`）。整套表情删除后这个 m 值不再有人发，也就不该有人收。
-		# ★ 协议兼容性：老的客端（旧版本）仍可能发 `m="emote"` —— 落到本函数的 `_` 默认分支
-		#   被忽略即可，**不需要**在这里留一条空分支（留了反而让人以为它还活着）。
-		"chat":
-			# ── 文字聊天（2026-11-01）──
-			# ★ 与表情同一定位：不改棋盘状态、不要房主仲裁 ⇒ **不进** `_apply_action`。
-			# ★ 清洗与截断的唯一实现在 `_sanitize_chat()`：这里**不再校验一遍**。
-			#   两处各校验一次的话，删掉其中一处判据根本不会红（行为被另一处兜住）——
-			#   那是"看着两道防线、实际只有一道"（§111 同一公式只许一处）。
-			#   这里只负责把 Variant 收成 String（§109：Dictionary 取值赋给 String 形参前显式转）。
-			_append_chat(1, str(msg.get("t", "")))
-		"request":
-			# 仅房主处理：校验 → 本地应用 → 广播回放给对端
-			if not _is_host:
-				return
-			# ★ 2026-11-03：与 `_net_send_action()` 的房主分支**同一个归一化入口** ——
-			#   加入方点「随机」时发来的是哨兵，这里换成具体 id 后再校验/应用/广播。
-			#   两处各写一遍的话，只改一处就会让"加入方点随机"与"房主点随机"行为分叉。
-			var action: Dictionary = _normalize_net_action(msg["action"])
-			if not _validate_action(action, _peer_white):
-				print("拒绝非法/非当前回合动作：", action)
-				return
-			_apply_action(action)
-			_chan.send_message({"m": "apply", "action": action})
-		"apply":
-			_apply_action(msg["action"])
-			_net_awaiting = false
-		"init":
-			var data: Dictionary = msg["data"]
-			# ★ 座位可选之后这一行是**加入方执色的唯一真源**（`_start_network()` 里那个
-			#   `Stone.WHITE` 只是占位；房主执白时真值在这里覆盖成黑）。按本工程口径
-			#   （§109）Dictionary 取值赋给 int 前显式 `int()` —— 解码层给的是 Variant。
-			_net_color = int(data["net_color"])
-			_apply_snapshot(data)
-			_net_connected = true
-			_init_applied = true    # ★ `--steamnet` 判据 ⑤ 读这个（理由见变量声明处）
-			_update_hud()
-			print("已接收房主初始盘面，开始对局")
-			if _steamnet_active:
-				# Steam 自环自检：能走到这里就说明「建房 → lobby_id → P2P 回环 → 解码 →
-				# _apply_snapshot → _net_connected」整条链已经跑通（判据见 _steam_net_selftest_finish）。
-				_steam_net_selftest_finish()
-				return
-			# ★ 2026-09-30 §24 第 5 步：这里原有两条 `_matchtest_active`（自建中继
-			#   邀请自检）分支 —— 客户端核对 `board[0]` 那条、以及下面 `if not …` 的
-			#   "自检跳过准备阶段" 那条，随自检一起删除。现在**无条件**进准备阶段。
-			#   Steam 自检（`_steamnet_active`）走的是上面那条 `return`，不受影响。
-			# ★ 2026-12-07：加入方的等待页退场 —— 「已连上房主、拿到盘面」才会走到这里；
-			#   此后由准备 / 格数档 / 选盘三屏接管（等待页不再出现）。
-			_clear_wait_overlay()
-			_net_phase = "ready"
-			_show_ready_overlay()
+	_net._on_relay_message(msg)
 
 func _on_relay_failed() -> void:
-	# ★ 这个回调是 `NetChannel` 基类的契约（各实现共用）。虽然第 5 步后线上只剩 Steam，
-	#   这里**仍然保持"通道无关"的写法**、不硬编码 "Steam"：将来再加一条通道时它会自动跟上。
-	#   反例就在眼前 —— 2026-09-30 §21 第 3 步之前这里写死的是"中继"，接上 Steam 后
-	#   掉线提示会对玩家说"中继连接已丢失"（玩家根本不知道有中继这回事）。
-	print("[Chan] 对局通道中断（%s）" % ("Steam" if _chan is SteamTransport else "未知通道"))
-	_net_connected = false
-	_net_phase = "playing"
-	_net_awaiting = false
-	_clear_wait_overlay()
-	_clear_ready_overlay()
-	# 选盘阶段掉线：覆盖层与已选的一半都要清 —— 留着会让"对方已选"挂在屏幕上
-	# （而对手已经不在了），而且下一局 `_enter_board_pick()` 会以假的半数直接开局。
-	_clear_size_tier_overlay()
-	_clear_board_pick_overlay()
-	_board_pick = {}
-	_sized_tier = 1
-	_show_result_overlay("与对家断开", PackedStringArray(["与对家的连接已丢失"]))
-	_update_hud()
+	_net._on_relay_failed()
 
 ## 纯权威应用：落子 / 加砖 / 停手 / 认输 / 重置。服务器本地执行一次，
 ## 所有客户端通过 apply_action 回放同一份，保证状态一致。
 func _apply_action(action: Dictionary) -> void:
-	match action["type"]:
-		"place":
-			place_stone(action["tile"])
-		"pass":
-			# 容错：正常路径上 color 必存在（_validate_action 已校验），
-			# 缺失时退回当前回合方，避免畸形动作把对局打断
-			_apply_pass(int(action.get("color", current_player)))
-		"resign":
-			_resign_game(action["loser"])
-		"reset":
-			restart_game(int(action.get("seed", -1)))
-		"ready":
-			_on_ready(action["color"])
-		"size_pick":
-			# 格数档（2026-11-03）：房主单选 → 应用后广播 → 两端记同一档，然后进选盘阶段。
-			# ★ 只有房主能发（`_validate_action()` 里拦）；这里是**唯一**写 `_sized_tier` 的地方。
-			_sized_tier = clampi(int(action.get("tier", 1)), 0, SIZE_TIERS.size() - 1)
-			_clear_size_tier_overlay()
-			_enter_board_pick()
-		"board_pick":
-			# 选盘（2026-11-03）：房主应用后广播，两端 `_board_pick` 同步；
-			# 两边都齐了 ⇒ `_on_board_pick()` 里调 `_host_start_game()`（只有房主会走进去）。
-			_on_board_pick(int(action.get("color", Stone.BLACK)), int(action.get("board", -1)))
-		"start":
-			# 抽中的盘随 start 一起下发：加入方的几何已经由 `init` 换好了，这里只记
-			# 盘型/选盘结果 —— 谱头、启动日志、HUD 都要跟房主说同一件事。
-			_net_board_chosen = int(action.get("board", _net_board_chosen))
-			if _net_board_chosen >= 0:
-				GameConfig.board_type = _net_board_chosen
-			_begin_play()
-	_update_hud()
-	queue_redraw()
+	_net._apply_action(action)
 
 ## 停一手纯逻辑（单机与联机共用）：交换回合，连续两次 → 终局
 ## passer：停手方颜色。联机时由动作携带（`action["color"]`）—— 不能用 `current_player` 代替，
 ## 因为服务器/客户端回放的时序不同，显式传参才能保证「谁停的手」判断一致。
 func _apply_pass(passer: int = -1) -> void:
-	var who_color: int = current_player if passer < 0 else passer
-	# ★ 停一手也入悔棋栈：它同样把行棋权交给对方，同样"消耗一次机会"。
-	#   只记落子不记停手 ⇒ 连着两次停手终局后点悔棋，会撤到"停过一手"的那个局面，
-	#   而 passes 已经被终局收尾改过 ⇒ 回滚出来的 passes 与盘面对不上（症状：悔完又立刻终局）。
-	var passes_before := passes
-	passes += 1
-	var who := "黑方" if who_color == Stone.BLACK else "白方"
-	print("%s停一手（连续 %d 次）" % [who, passes])
-	if not _quiet_place:
-		_hist.append({
-			"tile": -1,
-			"color": who_color,
-			"captured": [] as Array[int],
-			"ko_before": ko_point,
-			"passes_before": passes_before,
-			"last_move_before": _last_move,
-			"pass_move": true,
-		})
-		# ★ 停一手**同样入谱**（tile = -1）：谱只记落子的话，按谱重放会在连停两手终局处
-		#   少走两手 ⇒ 重放出来的局面根本到不了终局（差的是"谁停的、停了几次"这条信息）。
-		#   ⚠ 同 `place_stone()`：守卫与 `_hist` 写在一起，负控刀 R5 盯的就是这一处。
-		_record_move(-1, who_color, 0, ko_point)
-		# ★ 棋钟：停一手**同样算一手**（同样消耗时间、同样重置读秒）。
-		#   不算的话，"钟快没了就停一手"会变成一条免费的续命漏洞（还在读秒里白赚 30 秒）。
-		if _clk != null:
-			_clk.on_move(who_color)
-	queue_redraw()
-	# ★ 残局：**停一手也算一手**（与棋钟 `on_move()` 同一口径 —— 不算的话"快没手了就停一手"
-	#   会变成一条免费续命漏洞）。必须排在下面 `passes >= 2` 那条**之前**：那条会直接
-	#   终局，晚一步这一手就不计入 ⇒ 残局永远差一手。
-	#   ⚠️ 若 `_endgame_tick()` 已经因手数耗尽而结算，下面的 `_finish_game()`
-	#   由它自己的 `if game_over: return` 挡住（不会结算两次）。
-	if not _quiet_place:
-		_endgame_tick()
-	if passes >= 2:
-		_finish_game()
-		return
-	current_player = Stone.WHITE if current_player == Stone.BLACK else Stone.BLACK
-	_update_hud()
-	# 轮到「人」来决定了 → 问一句要不要数子（自己点的停一手不会弹给自己）
-	_prompt_count_after_pass(who_color)
+	_net._apply_pass(passer)
 
 # ====== 悔棋（退到「我上一次落子之前」）======
 ## ★ 语义（用户 2026-10-02 定调「悔棋一手」在棋理上唯一成立的形态）：
@@ -23771,67 +22181,7 @@ func _apply_pass(passer: int = -1) -> void:
 ##
 ## 返回：实际撤销了几手（0 = 没得撤，调用方据此给提示）。
 func undo_to_my_turn() -> int:
-	if _hist.is_empty():
-		return 0
-	# ★ `game_over` **不清栈**，而是允许悔棋把它收回 —— 终局后悔棋是真实需求
-	#   （数子完觉得算错了，退回去接着下）。判据 `--undotest` ⑧ 盯着这条。
-	#   `_ai_gen` 代次仍要递增：终局时 AI 的协程可能正在收尾，同族坑见下。
-	# ★ 我（发起方）认定的颜色：联机是本机执色，其余是当前行棋方。
-	#   LOCAL 的"我"= current_player，所以先记下来再改（下面会把 current_player 翻回去）。
-	var me: int = _net_color if game_mode == ONLINE else current_player
-	var undone: int = 0
-	# 第一步：撤销**对方**那手（若栈顶不是我落的，说明我还没走过 → 那就只能退到开局）。
-	#   之后反复弹栈，直到「栈空」或「栈顶是我的手」为止 —— 那才是"我上一次落子"。
-	while not _hist.is_empty():
-		var e: Dictionary = _hist[_hist.size() - 1]
-		if int(e["color"]) == me:
-			break
-		_pop_history_entry(e)
-		undone += 1
-		if undone > 2:
-			# 理论上不可能（我与对方交替落子），但**必须有这个刹车**：
-			# 万一栈被某种路径污染成连续 3 手对方，`while` 会一路退到开局而无从察觉。
-			# 宁可真源出错时立刻停下（后续判据会红），也不要静默把整局撤光。
-			push_error("[悔棋] 栈中连续 %d 手都是对方所下，已中止回滚（历史可能异常）" % undone)
-			break
-	if _hist.is_empty():
-		# 退到开局：行棋方必须回黑（开局永远黑先），不能停在"被撤那手之前的那个 current_player"
-		#   —— 那些值是对方手的前驱语义，与开局无关。
-		current_player = Stone.BLACK
-		ko_point = -1
-		passes = 0
-		_last_move = -1
-	else:
-		_pop_history_entry(_hist[_hist.size() - 1])
-		undone += 1
-	_place_anims.clear()
-	_capture_anims.clear()
-	_clear_count_prompt()
-	# ★★ 三处必须由悔棋**主动**做，没有别处会替它做：
-	#   ① `_ai_gen += 1`：AI 正在思考时，它的协程醒来只查 `gen != _ai_gen`
-	#     （`_start_ai_turn` 第 799 行）⇒ 不递增的话，**正在算的那手会被落在已撤销的盘面上**
-	#     —— 即"悔完棋 AI 又落一子"，而且是落在一个根本不存在的局面里。
-	#   ② `is_ai_thinking = false`：思考态的收尾原本只在 `_start_ai_turn` 自己的收尾里做，
-	#     悔棋把它掐断 ⇒ 那个标记会一直挂着（输入闸全吞、`can_undo()` 恒假）。
-	#   ③ 末尾重新 `_start_ai_turn()`：**没人会因为"盘面变了"自动触发 AI 回合**
-	#     （`_start_ai_turn()` 的四个调用点全是"玩家刚下完子"）⇒ 漏了这行，
-	#     悔完棋 AI 就永远不再走（用户看到的是"悔棋没反应"）。
-	_ai_gen += 1
-	is_ai_thinking = false
-	# 终局态也要收回：悔棋的语义是"退回到我上次能走的时候"，那时这局还没结束。
-	#   不收回的话 `game_over` 仍为 true → HUD 继续显示结算、`can_undo()` 恒 false、
-	#   `_validate_action` 也拒收联机动作，等于"悔了但这局还锁着"。
-	if game_over:
-		game_over = false
-		_clear_result_overlay()
-		_terr_mark.clear()      # 终局描边是按终局盘面 flood fill 出来的，退回后全部作废
-	# ★ `_undo_used` **刻意不清**：联机 3 次/局是"每局"的额度，悔棋不重置额度
-	#   （否则联机方可以无限悔 —— 判据 `--undotest` ⑦ 咬着这条）。
-	queue_redraw()
-	_update_hud()
-	if game_mode == VS_AI and current_player == AI_COLOR and not game_over:
-		_start_ai_turn()
-	return undone
+	return _net.undo_to_my_turn()
 
 ## 弹掉一条历史并把盘面**精确还原**到它落下之前。
 ## ★ 三处「不是改一个值」而是「按存档恢复」的地方，都是曾想过就地凑合的地方：
@@ -23840,92 +22190,20 @@ func undo_to_my_turn() -> int:
 ##      终局分数会一路漂上去，且只增不减 —— 典型的"慢漂"型 bug，肉眼要下几十手才发现）；
 ##   ③ 动画字典要清（不然会留一个"悔掉的子"还在下落/淡出）。
 func _pop_history_entry(e: Dictionary) -> void:
-	_hist.pop_back()
-	# ★ superko 历史同步：撤掉的这一手若产生过一个新局面，要从历史里摘掉 ——
-	#   否则那个局面**永久留档**，以后真的下到它会被误判成"同形再现"（悔棋把未来的棋禁了）。
-	#   ⚠️ 必须在**回滚盘面之前**取 hash（此时 `_superko_hash()` 反映的正是"被撤那手之后"的局面）。
-	#   ⚠️ 必须跳过 pass：pass 不产生新局面，盘面未变 ⇒ 取到的 hash 是**上一手落子后**的，
-	#     不跳过就会把那一手的历史误摘（症状：悔完再重下同一手被判同形再现）。
-	#   同一局面不可能由两手产生（superko 本就禁止重复）⇒ 直接 erase 是安全的。
-	if not bool(e.get("pass_move", false)) and not _quiet_place:
-		_superko_hist.erase(_superko_hash())
-	# ★ 棋谱同步截断**在同一个原语里**（不是各调用方自己记得截）：
-	#   漏截的后果不是"谱多一行"而是"按谱重放走到末手时盘面与实际终局不同"，且**静默**。
-	_record_trim()
-	var mover: int = int(e["color"])
-	var dead: Array = e["captured"]
-	if not bool(e["pass_move"]):
-		var t: int = int(e["tile"])
-		if t >= 0 and t < board.size():
-			board[t] = Stone.EMPTY
-		var opp: int = Stone.WHITE if mover == Stone.BLACK else Stone.BLACK
-		for vid in dead:
-			board[vid] = opp      # ① 放回原位，颜色是被提方
-		if dead.size() > 0:        # ② 提子计数同步减回
-			if mover == Stone.BLACK:
-				black_prisoners = maxi(0, black_prisoners - dead.size())
-			else:
-				white_prisoners = maxi(0, white_prisoners - dead.size())
-	current_player = mover           # ③ 行棋权交回落子方（它才可能改走这一手）
-	ko_point = int(e["ko_before"])
-	passes = int(e["passes_before"])
-	_last_move = int(e["last_move_before"])
+	_net._pop_history_entry(e)
 
 ## 已用悔棋次数（按颜色计）。联机每方各自 3 次。
 func undo_used(color: int) -> int:
-	return int(_undo_used.get(color, 0))
+	return _net.undo_used(color)
 
 ## 悔棋是否可用 —— HUD 按钮的 enabled 与 `_update_hud()` 都读它（**一处判、一处读**，
 ## 铁律 7：按钮显示与实际行为必须由同一个谓词派生，只改文案不改行为 = "点了没反应"）。
 func can_undo() -> bool:
-	if game_over or _hist.is_empty():
-		return false
-	if _undo_pending_from >= 0:
-		return false        # 有请求在飞：锁住，防止连点发出第二个请求
-	if game_mode == ONLINE:
-		if not _net_connected:
-			return false
-		if undo_used(_net_color) >= UNDO_LIMIT_ONLINE:
-			return false
-	return true
+	return _net.can_undo()
 
 ## 服务器校验：发送方必须是该颜色持有者，且必须是当前回合方，动作本身合法
 func _validate_action(action: Dictionary, sender: int) -> bool:
-	if not _net_connected or game_over:
-		return false
-	if not action.has("type") or not action.has("color"):
-		return false
-	var color: int = action["color"]
-	if sender != _peer_of_color(color):
-		# 房主自己发给自己的动作（peer 1）也视为合法
-		if not (_is_net_server() and sender == 1):
-			return false
-	# 准备（ready）不校验回合：任意一方在自己准备阶段点「准备」都合法
-	# ★ 2026-11-03：选盘（board_pick）同理 —— 它发生在 ready 之后的 picking 阶段，
-	#   那时 `current_player` 恒为黑（还没落子），按回合校验会把**白方**的选盘全部拒收
-	#   ⇒ 白方点了没反应、房主永远等不到第二张（静默失效：日志只有一行"拒绝非法动作"）。
-	#   格数档（size_pick）同样跳过回合校验，但**另有更强的限制**（见下一条）。
-	if action["type"] != "ready" and action["type"] != "board_pick" \
-			and action["type"] != "size_pick":
-		if current_player != color:
-			return false
-	# ★★ 格数档**只许房主定**（用户 2026-11-03 裁决「房主单选、加入方跟随」）：
-	#   加入方改包发上来一条 size_pick 也必须拒 —— 否则"两人各定一档"会让盘面大小对不上，
-	#   而两端的盘面靠"同一套配方 + 同一个种子"保持一致，一跳档就是两张不同的盘。
-	if action["type"] == "size_pick" and not (_is_net_server() and sender == 1):
-		return false
-	match action["type"]:
-		"place":
-			var t: int = action.get("tile", -1)
-			if not board.has(t) or board[t] != Stone.EMPTY:
-				return false
-			if t == ko_point:
-				return false
-		"pass", "resign", "reset", "ready", "start", "board_pick", "size_pick":
-			pass
-		_:
-			return false
-	return true
+	return _net._validate_action(action, sender)
 
 ## 颜色 → 持有该颜色的 peer id。
 ## ★★ 2026-10-21 座位可选后**不许再假设"房主恒黑"**：房主执白时，黑方是**对方**。
@@ -23935,56 +22213,25 @@ func _validate_action(action: Dictionary, sender: int) -> bool:
 ## ★ 口径：`_net_color` 在**房主侧就是房主的颜色**（`_start_network()` 按座位定），
 ##   所以"谁是 1 号"由它派生，不再由枚举值写死。
 func _peer_of_color(color: int) -> int:
-	if _is_host:
-		return 1 if color == _net_color else _peer_white
-	# 加入方：房主是 peer 1。本函数主要在房主侧被 `_validate_action()` 调用，
-	# 这里按同一口径兜住（不假设"房主=黑"）。
-	return _peer_white if color == _net_color else 1
+	return _net._peer_of_color(color)
 
 # ====== 悔棋（2026-10-02 用户口令「AI 对战可以自由悔棋一手，联机则需要发送请求双方同意」）======
 ## 悔棋按钮按下。**三模式分派**只有一处（铁律 8：一处写、一处读）。
 func _on_undo_pressed() -> void:
-	if game_mode == ONLINE:
-		_online_undo_pressed()
-		return
-	# 人机 / 本地双人：直接悔，无次数上限（用户口径「AI 对战可以自由悔棋」）
-	if not can_undo():
-		print("现在不能悔棋（棋局已终、尚无落子、或联机请求在飞）")
-		return
-	var n: int = undo_to_my_turn()
-	print("悔棋：撤销 %d 手 → 回到%s行棋" % [n, "黑" if current_player == Stone.BLACK else "白"])
+	_net._on_undo_pressed()
 
 ## 联机：发悔棋请求（**不**直接执行 —— 对方可能不认）。
 ## ★ 这里**故意不走 `_net_send_action`**：那条是"发出去对方 `_apply_action` 直接执行"，
 ##   而悔棋是**双方同意**语义 —— 发出后本机必须等回执，期间不能自己撤。
 ##   另开 `undo_req`/`undo_res` 两种消息，见 `_on_relay_message` 的对应分支。
 func _online_undo_pressed() -> void:
-	if not _net_connected:
-		print("未连接，无法请求悔棋")
-		return
-	if _undo_pending_from >= 0:
-		print("已发出悔棋请求，等对方回应")
-		return
-	if undo_used(_net_color) >= UNDO_LIMIT_ONLINE:
-		print("悔棋次数已用完（每局 %d 次）" % UNDO_LIMIT_ONLINE)
-		return
-	if _hist.is_empty():
-		print("还没有落子，无从悔起")
-		return
-	_undo_pending_from = _net_color
-	_undo_freeze = true          # 冻结本机落子/停手/认输（`_can_local_play` 读它）
-	_chan.send_message({"m": "undo_req", "color": _net_color})
-	_show_undo_overlay("等待对方同意", "已向对方发出悔棋请求", false)
-	_update_hud()
+	_net._online_undo_pressed()
 
 ## 收到对方的悔棋请求：弹裁决面板（同意 / 拒绝）。
 ## ★ 冻结落子的理由：悔棋要撤"上一手"，对方在这期间落子会让回滚语义与请求发出时不一致
 ##   （本机栈顶是对方那手，但对方新落的子已经压在上面了 ⇒ 两端退回不同局面）。
 func _on_undo_req_received(from_color: int) -> void:
-	_undo_pending_from = from_color
-	_undo_freeze = true
-	_show_undo_overlay("对方请求悔棋", "对方希望退回到自己上一手之前", true)
-	_update_hud()
+	_net._on_undo_req_received(from_color)
 
 ## 裁决结果回执。
 ##   `ok == true`  → **两端各自**调 `undo_to_my_turn()`：栈在两端同步、退化规则确定，
@@ -23992,41 +22239,11 @@ func _on_undo_req_received(from_color: int) -> void:
 ##                    而不是"退固定手数"那种看起来能对、实际会飘的做法）。
 ##   `ok == false` → 只清冻结态，盘面一子不动。
 func _on_undo_res_received(ok: bool, target_color: int) -> void:
-	if ok:
-		# 额度记在**请求方**名下（`target_color` 由请求方给出，两端记同一个键）。
-		_undo_used[target_color] = undo_used(target_color) + 1
-		# ★★★ 两端都必须以 **target_color（请求方）** 为"我"来退，**不能**各用各的 `_net_color`。
-		#   这是本轮实测抓到的真 bug：`undo_to_my_turn()` 在联机取 `me = _net_color`，
-		#   而请求方是黑、被请求方是白 ⇒ 黑端撤「白那手 + 黑上上手」、白端撤「黑那手 + 白上上手」
-		#   ⇒ **两端退回不同局面**（判据 `--undotest` ⑨ 实测 turn=1 vs turn=2）。
-		#   症状很隐蔽：两边盘面看着都合法、都能继续下，但从此两边的棋**已经不是同一盘**了
-		#   —— 属于"联机静默分叉"，是这类改动最危险的一类故障。
-		#   ⇒ 语义定死：**悔棋的落点由请求方决定，两端执行同一个决策**。
-		undo_to_my_turn_as(target_color)
-		_clear_undo_overlay()
-	else:
-		_clear_undo_overlay()
-		_show_result_overlay("对方拒绝了悔棋", PackedStringArray())
-	_undo_pending_from = -1
-	_undo_freeze = false
-	_update_hud()
+	_net._on_undo_res_received(ok, target_color)
 
 ## 联机裁决按钮回调（弹窗上的两个按钮共用，按 name 区分）。
 func _on_undo_decide(agree: bool) -> void:
-	var asker: int = _undo_pending_from
-	if asker < 0:
-		_clear_undo_overlay()
-		return
-	_chan.send_message({"m": "undo_res", "ok": agree, "target_color": asker})
-	if agree:
-		# 被请求方自己也撤，**同样以请求方 `asker` 为"我"** —— 与上面 `_on_undo_res_received`
-		#   同一个理由：两端必须执行同一个决策，各自用自己的执色会退到不同局面。
-		_undo_used[asker] = undo_used(asker) + 1
-		undo_to_my_turn_as(asker)
-	_clear_undo_overlay()
-	_undo_pending_from = -1
-	_undo_freeze = false
-	_update_hud()
+	_net._on_undo_decide(agree)
 
 # ====== 悔棋裁决弹窗 ======
 var _undo_layer: CanvasLayer = null
@@ -24034,57 +22251,10 @@ var _undo_layer: CanvasLayer = null
 ## `askable` = true 时带「同意 / 拒绝」两个按钮（我是被请求方）；
 ## false 时只有一行状态（我是请求方，在等回执）。
 func _show_undo_overlay(title: String, body: String, askable: bool) -> void:
-	_clear_undo_overlay()
-	_undo_layer = GameConfig.new_themed_layer()
-	_undo_layer.name = "UndoOverlay"
-	_undo_layer.layer = 45
-	add_child(_undo_layer)
-	var panel := PanelContainer.new()
-	_undo_layer.add_child(panel)
-	GameConfig.style_dialog_panel(panel)
-	_center_popup(panel)
-	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 12)
-	panel.add_child(vb)
-	var t := Label.new()
-	t.text = title
-	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	t.add_theme_font_size_override("font_size", 22)
-	t.add_theme_color_override("font_color", GameConfig.dialog_title_color())
-	vb.add_child(t)
-	var b := Label.new()
-	b.text = body
-	b.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	b.add_theme_font_size_override("font_size", 16)
-	b.add_theme_color_override("font_color", GameConfig.dialog_text_color())
-	vb.add_child(b)
-	if askable:
-		var hb := HBoxContainer.new()
-		hb.name = "UndoDecide"
-		hb.add_theme_constant_override("separation", 12)
-		hb.alignment = BoxContainer.ALIGNMENT_CENTER
-		vb.add_child(hb)
-		var ok_btn := Button.new()
-		ok_btn.name = "AgreeBtn"
-		ok_btn.text = "同意悔棋"
-		ok_btn.focus_mode = Control.FOCUS_NONE
-		ok_btn.custom_minimum_size = Vector2(150, 46)
-		GameConfig.style_dialog_button(ok_btn)
-		ok_btn.pressed.connect(_on_undo_decide.bind(true))
-		hb.add_child(ok_btn)
-		var no_btn := Button.new()
-		no_btn.name = "RefuseBtn"
-		no_btn.text = "拒绝"
-		no_btn.focus_mode = Control.FOCUS_NONE
-		no_btn.custom_minimum_size = Vector2(120, 46)
-		GameConfig.style_dialog_button(no_btn)
-		no_btn.pressed.connect(_on_undo_decide.bind(false))
-		hb.add_child(no_btn)
+	_net._show_undo_overlay(title, body, askable)
 
 func _clear_undo_overlay() -> void:
-	if _undo_layer != null and is_instance_valid(_undo_layer):
-		_undo_layer.queue_free()
-	_undo_layer = null
+	_net._clear_undo_overlay()
 
 # ====== 等待对手页（2026-12-07）======
 ## 用户口令：「在对弈流程插入一个等待页，而不是建房并进入，要先等待对手才能选棋盘进入」。
@@ -24100,104 +22270,7 @@ func _clear_undo_overlay() -> void:
 ## ★ 不建在 `_ready()` 里，而是 `_start_network()` **成功之后**调：失败时玩家直接回菜单，
 ##   屏幕上不会先闪一张等待页。
 func _show_wait_overlay() -> void:
-	if DisplayServer.get_name() == "headless":
-		return      # 自检 / 无头运行不需要界面（也不给布局判据添噪声）
-	if _steamnet_active:
-		return      # `--steamnet` 自环自检没有真实"等对手"这一段（peer 是强制的）
-	_clear_wait_overlay()
-	_wait_layer = GameConfig.new_themed_layer()
-	_wait_layer.name = "WaitOverlay"
-	_wait_layer.layer = 46      # HUD(25) 之上、暂停面板(50) 之下
-	add_child(_wait_layer)
-	# 全屏底 = **页面底色**（不透明）：棋盘在这屏上不可见，也就不存在"看着能点"。
-	var dim := ColorRect.new()
-	dim.name = "WaitDim"
-	dim.color = GameConfig.page_surface()
-	dim.mouse_filter = Control.MOUSE_FILTER_STOP
-	_wait_dim = dim
-	_wait_layer.add_child(dim)
-	var panel := PanelContainer.new()
-	panel.name = "WaitPanel"
-	_wait_panel = panel
-	GameConfig.style_dialog_panel(panel)
-	_wait_layer.add_child(panel)
-	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 12)
-	panel.add_child(vb)
-	var title := Label.new()
-	title.name = "WaitTitle"
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 24)
-	title.add_theme_color_override("font_color", GameConfig.dialog_title_color())
-	vb.add_child(title)
-	_wait_title = title
-	var hint := Label.new()
-	hint.name = "WaitHint"
-	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	hint.add_theme_font_size_override("font_size", 15)
-	hint.add_theme_color_override("font_color", GameConfig.dialog_text_color())
-	vb.add_child(hint)
-	_wait_hint = hint
-	# 房间号一行：房主用它邀请；加入方整行隐藏（它没有自己的房可分享）
-	var room_row := HBoxContainer.new()
-	room_row.name = "WaitRoomRow"
-	room_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	room_row.add_theme_constant_override("separation", 10)
-	vb.add_child(room_row)
-	_wait_room_row = room_row
-	var room := Label.new()
-	room.name = "WaitRoom"
-	room.add_theme_font_size_override("font_size", 17)
-	room.add_theme_color_override("font_color", GameConfig.dialog_text_color())
-	room_row.add_child(room)
-	_wait_room = room
-	var copy := Button.new()
-	copy.name = "WaitCopy"
-	copy.text = "复制房间号"
-	copy.focus_mode = Control.FOCUS_NONE
-	copy.custom_minimum_size = Vector2(112, 40)
-	copy.add_theme_font_size_override("font_size", 15)
-	GameConfig.style_dialog_button(copy)
-	copy.pressed.connect(_on_wait_copy_pressed)
-	room_row.add_child(copy)
-	_wait_copy_btn = copy
-	# 按钮行
-	var hb := HBoxContainer.new()
-	hb.add_theme_constant_override("separation", 10)
-	hb.alignment = BoxContainer.ALIGNMENT_CENTER
-	vb.add_child(hb)
-	var inv := Button.new()
-	inv.name = "WaitInvite"
-	inv.text = "邀请好友"
-	inv.focus_mode = Control.FOCUS_NONE
-	inv.custom_minimum_size = Vector2(130, 42)
-	inv.add_theme_font_size_override("font_size", 15)
-	GameConfig.style_dialog_button(inv)
-	inv.pressed.connect(_on_wait_invite_pressed)
-	hb.add_child(inv)
-	_wait_invite_btn = inv
-	var leave := Button.new()
-	leave.name = "WaitLeave"
-	leave.text = "返回菜单"
-	leave.focus_mode = Control.FOCUS_NONE
-	leave.custom_minimum_size = Vector2(130, 42)
-	leave.add_theme_font_size_override("font_size", 15)
-	GameConfig.style_dialog_button(leave)
-	leave.pressed.connect(_on_return_to_menu_pressed)
-	hb.add_child(leave)
-	# 临时提示（复制成功 / 邀请失败）—— 不占 HUD 行：那行被本屏盖住了
-	var note := Label.new()
-	note.name = "WaitNote"
-	note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	note.add_theme_font_size_override("font_size", 14)
-	note.add_theme_color_override("font_color", GameConfig.dialog_text_color())
-	vb.add_child(note)
-	_wait_note = note
-	if not get_viewport().size_changed.is_connected(_refit_wait_overlay):
-		get_viewport().size_changed.connect(_refit_wait_overlay)
-	_refresh_wait_overlay()
-	_refit_wait_overlay()
-	_deferred_refit_wait()   # 首帧布局未完成 ⇒ 下一帧按实际尺寸再居中一次
+	_net._show_wait_overlay()
 
 
 ## 首帧布局完成后按**实际**尺寸再居中一次。
@@ -24205,123 +22278,43 @@ func _show_wait_overlay() -> void:
 ##   `await` 都会把 `_start_network()` 变成协程（它要返回 bool），`not _start_network()`
 ##   就会拿到 null ⇒ 联机启动被当成失败。这是本函数存在的**唯一**理由。
 func _deferred_refit_wait() -> void:
-	await get_tree().process_frame
-	_refit_wait_overlay()
+	_net._deferred_refit_wait()
 
 
 ## 等待页的**唯一派生点**：标题 / 提示 / 房间号 / 按钮状态全从 `_is_host` + 通道状态 + 房间号推。
 ## ★ 只写一处的原因：`lobby_ready`（房间号回来）、`relay_ready`（加入方连上）两个时刻都要刷，
 ##   各写一遍必然分家（典型症状：「邀请好友」在房间号回来之后仍不可点）。
 func _refresh_wait_overlay() -> void:
-	if _wait_layer == null or not is_instance_valid(_wait_layer):
-		return
-	var code: String = GameConfig.invite_code if _is_host else ""
-	var linked: bool = _chan != null and _chan.is_live()
-	if _is_host:
-		_wait_title.text = "等待对手加入"
-		if code == "":
-			_wait_hint.text = "正在申请 Steam 房间号…"
-			_wait_room.text = "房间号：申请中…"
-		else:
-			_wait_hint.text = "请将房间号发送给好友，或点「邀请好友」。"
-			_wait_room.text = "房间号：%s" % code
-	else:
-		_wait_title.text = "已连上房主" if linked else "正在连接房主"
-		_wait_hint.text = "等待房主开始对局…" if linked else "正在加入房间…"
-	# 房间号行只对房主有意义（加入方没有自己的房可分享 ⇒ 整行隐藏，不显示一个空壳）
-	if _wait_room_row != null and is_instance_valid(_wait_room_row):
-		_wait_room_row.visible = _is_host
-	if _wait_copy_btn != null and is_instance_valid(_wait_copy_btn):
-		_wait_copy_btn.disabled = code == ""
-	if _wait_invite_btn != null and is_instance_valid(_wait_invite_btn):
-		var show_inv: bool = _is_host and code != ""
-		_wait_invite_btn.visible = show_inv
-		if show_inv:
-			# 可点性走 `SteamNet.invite_capability()`（与 HUD 上那颗同一个真源）
-			var cap: Dictionary = SteamNet.invite_capability()
-			var can: bool = bool(cap.get("ok", false))
-			_wait_invite_btn.disabled = not can
-			_wait_invite_btn.tooltip_text = str(cap.get("warn", "")) if can else str(cap.get("reason", ""))
+	_net._refresh_wait_overlay()
 
 
 func _on_wait_copy_pressed() -> void:
-	var code: String = GameConfig.invite_code
-	if code == "":
-		return
-	DisplayServer.clipboard_set(code)
-	_wait_note.text = "房间号已复制"
-	print("[wait] 房间号已复制：", code)
+	_net._on_wait_copy_pressed()
 
 
 func _on_wait_invite_pressed() -> void:
-	var r: Dictionary = SteamNet.open_invite_dialog()
-	if not bool(r.get("ok", false)):
-		_wait_note.text = "邀请失败：%s" % str(r.get("reason", "未知原因"))
-		return
-	var warn := str(r.get("warn", ""))
-	_wait_note.text = "已打开邀请窗口" + ("；" + warn if warn != "" else "")
+	_net._on_wait_invite_pressed()
 
 
 ## 遮罩铺满、面板居中（与暂停面板同一套做法：CanvasLayer 子控件不能靠 anchors 居中）
 func _refit_wait_overlay() -> void:
-	if _wait_layer == null or not is_instance_valid(_wait_layer):
-		return
-	var vs := get_viewport_rect().size
-	if _wait_dim != null and is_instance_valid(_wait_dim):
-		_wait_dim.position = Vector2.ZERO
-		_wait_dim.size = vs
-	if _wait_panel != null and is_instance_valid(_wait_panel) and _wait_panel.size.x > 0.0:
-		_wait_panel.position = (vs - _wait_panel.size) * 0.5
+	_net._refit_wait_overlay()
 
 
 func _clear_wait_overlay() -> void:
-	if get_viewport().size_changed.is_connected(_refit_wait_overlay):
-		get_viewport().size_changed.disconnect(_refit_wait_overlay)
-	if _wait_layer != null and is_instance_valid(_wait_layer):
-		_wait_layer.queue_free()
-	_wait_layer = null
-	_wait_panel = null
-	_wait_dim = null
-	_wait_title = null
-	_wait_hint = null
-	_wait_room_row = null
-	_wait_room = null
-	_wait_invite_btn = null
-	_wait_copy_btn = null
-	_wait_note = null
+	_net._clear_wait_overlay()
 
 
 # ====== 连接生命周期 ======
 func _on_peer_joined(peer_id: int) -> void:
-	if _is_net_server() and _peer_white < 0:
-		_peer_white = peer_id
-		_net_connected = true
-		_send_init()
-		_update_hud()
-		print("对方已加入（peer ", peer_id, "），已发送初始盘面")
-		# 进入「双方准备」阶段：双方都点「准备」后才开始对局
-		# （`--steamnet` 自检跳过准备，直接开始，以验证落子与初始盘面的跨端同步）
-		# ★ 2026-09-30 §24 第 5 步：这里原有 `if _matchtest_active and _is_host:`（自建中继
-		#   邀请自检：房主自动落子 0 → 打印 → 退出）随自检一并删除。
-		#   同时删掉的还有**三个只被 ENet 用的生命周期回调** ——
-		#     `_on_peer_left` / `_on_net_connected` / `_on_net_disconnected`，
-		#   它们的唯一订阅点就是 `_start_network()` 里那四行 `NetworkManager.*.connect()`。
-		#   ★ 删 `_on_net_disconnected()` **不会**丢掉"对端断开"的提示：Steam 掉线走的是
-		#     `_on_relay_failed()`（`NetChannel.relay_failed` 契约）—— 别再把它加回来。
-		if not _steamnet_active:
-			# ★ 2026-12-07：对手到齐 ⇒ 等待页退场（这是"能进选盘"的唯一入口）
-			_clear_wait_overlay()
-			_net_phase = "ready"
-			_ready_set = {}
-			_show_ready_overlay()
+	_net._on_peer_joined(peer_id)
 
 ## 房主把权威初始盘面发给新加入的客户端（几何确定性，这里主要作一致性保险）
 ## ★ 参数只剩几何/状态本身：原先还有个 `peer_id`，但它的唯一用途是最后那行
 ##   `sync_init.rpc_id(peer_id, data)`（ENet 路径，第 5 步已删）⇒ 参数一并去掉，
 ##   否则会留下一个"看着像有目标、其实没人读"的形参（GDScript 只给 warning，静默）。
 func _send_init() -> void:
-	# ★ 第 5 步后通道是**唯一**路径，`if _chan != null:` 这个分支没有意义了。
-	_chan.send_message({"m": "init", "data": _init_payload()})
+	_net._send_init()
 
 
 ## 初始盘面**载荷真源**（2026-10-21 从 `_send_init()` 里抽出来）。
@@ -24332,41 +22325,7 @@ func _send_init() -> void:
 ##   ⇒ 载荷与发送分开：本函数**只造数据、不发**（`--readygate` 判据 ⑧ 直接读它），
 ##     `_send_init()` 只负责送。同一份公式**只有这一处**（铁律 §111）。
 func _init_payload() -> Dictionary:
-	return {
-		# ★ 加入方的颜色 = 房主的**相反色**（2026-10-21 座位可选）。
-		#   旧版写死 `Stone.WHITE`（房主恒黑那套）。现在房主可能执白，写死就会让双方同色 ——
-		#   症状是"两人都能落同一个色"，而 `_validate_action` 只校验回合，不会拦住。
-		"net_color": _opposite_stone(_net_color),
-		"vertices": vertices,
-		"tiles": tiles,
-		"tile_colors": tile_colors,
-		"board": board,
-		"current_player": current_player,
-		"passes": passes,
-		"komi": komi,
-		"game_over": game_over,
-		"rand_seed": _rand_seed,     # 随机盘的种子：客户端存下来，之后 reset 才能跟房主同步换盘
-		# 几何必须整套下发，不能只发顶点/瓷砖：
-		# 邻接表（气路）与盘型标记（星位 / 立方体三面 / 网格）也是盘面的一部分。
-		# 固定盘时两边各自生成的结果完全一致，漏发也不会出错；
-		# 随机盘下两边开局各有各的种子，只发一半就会让客户端拿着自己那张盘的邻接
-		# 去访问房主的 board（实测报 Invalid access to property or key '197'）。
-		"adjacency": adjacency,
-		"is_cube": _is_cube,
-		"cube_star": _cube_star_tiles,
-		"cube_hex_r": _cube_hex_r,
-		"is_kite": _is_kite,
-		"kite_r": _kite_r_actual,
-		"is_snow": _is_snow,
-		"snow_r": _snow_r_actual,
-		# ★ 2026-11-03：盘型 + 尺寸档也下发。几何本来就在载荷里（顶点/瓷砖/邻接），
-		#   但 `GameConfig.board_type/board_size` 是**加入方谱头与启动日志的真源**
-		#   （`_record_begin()` 读它）—— 不下发的话，加入方那本谱记的是"自己菜单选的那张盘"，
-		#   而实际下的是房主的盘 ⇒ 复盘重放出一张别的盘（而且一直没报错）。
-		#   选盘阶段（各选一张）之后这条更硬：加入方选的盘可能根本没被抽中。
-		"board_type": GameConfig.board_type,
-		"board_size": GameConfig.board_size,
-	}
+	return _net._init_payload()
 
 # ★★ 2026-09-30 §24 第 5 步删掉了 `@rpc sync_init(data)` **整个函数** ——
 #   它是 ENet 时代"加入方收初始盘面"的入口，与 `_on_relay_message()` 里 `"init"`
@@ -24376,65 +22335,11 @@ func _init_payload() -> Dictionary:
 #     那条比它多置一个 `_init_applied`（`--steamnet` 判据 ⑤ 的读点），其余步骤逐条对齐。
 
 func _apply_snapshot(data: Dictionary) -> void:
-	vertices = data["vertices"]
-	tiles = data["tiles"]
-	tile_colors = data["tile_colors"]
-	board = data["board"]
-	current_player = data["current_player"]
-	passes = data["passes"]
-	komi = data["komi"]
-	game_over = data["game_over"]
-	# 盘面是一整套：邻接表 + 盘型标记也要跟着换，否则客户端会拿着自己那张盘的拓扑
-	# 去访问房主的 board（越键）。见 _send_init 里的说明。
-	if data.has("adjacency"):
-		adjacency = data["adjacency"]
-	_is_cube = bool(data.get("is_cube", _is_cube))
-	_cube_hex_r = int(data.get("cube_hex_r", _cube_hex_r))
-	_is_kite = bool(data.get("is_kite", _is_kite))
-	_kite_r_actual = int(data.get("kite_r", _kite_r_actual))
-	_is_snow = bool(data.get("is_snow", _is_snow))
-	_snow_r_actual = int(data.get("snow_r", _snow_r_actual))
-	# 盘型 / 尺寸档：加入方的谱头与启动日志的真源（见 `_init_payload()` 里那一段）。
-	# 载荷里没有它（旧版本房主）时保留本机值 —— 与 `hat_kind` 那条同一个退化口径。
-	if data.has("board_type"):
-		GameConfig.board_type = int(data["board_type"])
-	if data.has("board_size"):
-		GameConfig.board_size = int(data["board_size"])
-	_cube_star_tiles = _int_array(data.get("cube_star", null))
-	_rand_seed = int(data.get("rand_seed", _rand_seed))
-	# 房主已按视口缩放过顶点，但两边窗口尺寸未必相同 → 按本机视口重新适配一次。
-	# 固定盘时这一步是幂等的（同样的盘、同样的算法），随机盘则能保证不因盘面大小差异画歪。
-	_adapt_to_screen()
-	# 加入方开局时是按「自己那张盘」建的引擎，收到房主盘面后必须按新邻接重建，
-	# 否则 AI 拿着旧拓扑搜索（随机盘下两张盘格数/编号都不一样）。
-	if ai_engine:
-		ai_engine.setup(adjacency, AI_COLOR)
-		ai_engine.time_budget_ms = ai_time_ms
-		ai_engine.threads = GameConfig.ai_threads
-		ai_engine.root_width = GameConfig.ai_root_width
-	# ★★ superko 的**指纹表是按盘建的**（`_superko_zob[i]`，i 取遍 0..`tiles.size()-1`），
-	#   而快照换的是**整套**盘面（vertices/tiles/adjacency/board 一起换）—— 沿用加入方
-	#   自己那张盘的旧表，`_superko_hash()` 会去取**新盘**才有的 tile_id ⇒ 越界/取空
-	#   （是**报错**，不是"判定不准"）。故必须按新盘重建。
-	#   重建顺带把"加入那一刻的既成局面"并入历史（`_superko_init()` 末尾那行把当前局面
-	#   记档）—— 否则加入方下一手若恰好重复自己刚收到的局面，会被自己误拒。
-	#   ⚠️ 已知遗留（2026-10-14 留档）：快照**不携带历史** ⇒ 加入方的 superko 判定弱于
-	#   房主（它不知道"开局 → 加入"之间的那些局面）。superko 局面本身罕见，影响面小；
-	#   要做到底需让快照带上历史指纹（或改为由房主裁定落子合法性）。本轮只做上面两步。
-	_superko_init()
-	# ★ 2026-09-30 §24 第 5 步：这里原有 `if _net_init_tiles >= 0: _remember_board_size()`
-	#   （给 `--nettest-*` 自检刷新"终局要看的那张盘"），随两个变量与自检一起删除。
-	_update_hud()
-	queue_redraw()
+	_net._apply_snapshot(data)
 
 ## 把网络下发的（无类型）数组还原成 Array[int]；null → 空数组
 func _int_array(v: Variant) -> Array[int]:
-	var out: Array[int] = []
-	if v == null:
-		return out
-	for x in v:
-		out.append(int(x))
-	return out
+	return _net._int_array(v)
 
 ## ====== 双方准备阶段 ======
 ## 连接建立后进入 ready：双方都点「准备」→（2026-11-03 起）**进入各选一张棋盘** →
@@ -24443,22 +22348,7 @@ func _int_array(v: Variant) -> Array[int]:
 ## ★ 阶段门是**单向**的：ready → picking → playing，每一档只有它自己那个函数能写
 ##   （`_on_ready` / `_enter_board_pick` / `_begin_play`）。判据 ⑥⑦⑧ 盯这条链。
 func _on_ready(color: int) -> void:
-	_ready_set[color] = true
-	_update_ready_overlay()
-	# ★★ 这里**不许**带 `_is_net_server()`：进入下一阶段是**两端都要做**的事
-	#   （房主应用 ready + 广播，加入方回放同一条 apply ⇒ 两边 `_ready_set` 同时凑齐）。
-	#   只在房主那侧进入的话，加入方会永远停在"准备"浮层上 —— 而且不报错
-	#   （它只是"再也没往下走"，日志里连一行拒绝都没有）。
-	# ★ 2026-11-03：双方准备齐后先进**格数档**（`sizing`），那一档只有房主能定（见 `_enter_size_tier`）。
-	# ★ 2026-12-21：快速匹配在建房前就选好了格数（写进房间数据 ⇒ 两端 `GameConfig.online_size_tier` 同值）
-	#   ⇒ 不再弹选档，直接进选盘。
-	if _ready_set.has(Stone.BLACK) and _ready_set.has(Stone.WHITE):
-		if GameConfig.online_size_tier >= 0:
-			_sized_tier = clampi(GameConfig.online_size_tier, 0, SIZE_TIERS.size() - 1)
-			_clear_size_tier_overlay()
-			_enter_board_pick()
-		else:
-			_enter_size_tier()
+	_net._on_ready(color)
 
 ## 房主：双方已选完 → 抽签 + 定执白方 + 换盘 + 下发 + 开局。
 ## ★ 顺序是**语义**：先把盘换掉（`_apply_net_board`）再 `_send_init()` —— 加入方的
@@ -24472,29 +22362,14 @@ func _on_ready(color: int) -> void:
 ##     就会两端分叉（而且分叉之后双方都以为自己是对的，一条错都不报）。
 ##   ★ 双方选**同一张**盘时 `picker = -1`（没有"谁选的"）⇒ 颜色保持不变。
 func _host_start_game() -> void:
-	var pick: Dictionary = _draw_net_board()
-	var chosen: int = int(pick["value"])
-	var picker: int = int(pick["color"])
-	_net_board_chosen = chosen
-	_net_color = _net_color_after_pick(_net_color, picker)
-	_apply_net_board(chosen)
-	_send_init()
-	_begin_play()
-	# `start` 带上抽中的盘：加入方只做记账（几何已经由上面那条 init 换好了），
-	# 但**谱头 / HUD / 日志**要跟房主写同一个盘型，否则加入方那侧的"本局是什么盘"是假的。
-	# ★ `color` 带的是**互换之后**的房主颜色（加入方不据此改色 —— 它的颜色来自 init）。
-	_chan.send_message({"m": "apply",
-		"action": {"type": "start", "color": _net_color, "board": chosen}})
-	var who: String = "黑方" if picker == Stone.BLACK else "白方"
-	print("[联机] 各选一张 → 抽中「%s」（%s选的）⇒ %s执白" % [
-		MenuModel.board_label(chosen), who, who])
+	_net._host_start_game()
 
 ## 「抽中谁选的盘，谁执白」的唯一实现（2026-11-09 用户口令）。
 ## `cur` = 抽签前房主执的颜色；`picker` = 抽中那张盘的主人（BLACK/WHITE）。返回房主抽签后该执的颜色。
 ## 一条式子覆盖四种组合（房主是黑是白 × 抽中黑选的还是白选的），分叉必有漏格。
 ## 纯函数是为了 `--readygate` 能直接喂表验它：方向写反是**最坏的静默错**（两端照样开局，只是执色对调）。
 func _net_color_after_pick(cur: int, picker: int) -> int:
-	return _opposite_stone(cur) if picker == Stone.BLACK else cur
+	return _net._net_color_after_pick(cur, picker)
 
 ## 抽签的**唯一实现**：在两个座位的选盘里随机挑一张，并报出它是谁（哪个座位）选的。
 ## `b` / `w` = 两个座位各自的选（可以同值）。返回 `{value, color}`：
@@ -24505,18 +22380,12 @@ func _net_color_after_pick(cur: int, picker: int) -> int:
 ##   迟早两边口径不一致 —— 而且改了一边没人会发现。
 ## ★ key 叫 `value` 而不是 `board`：本地/人机那份的值是**选项下标**，叫 board 会骗人（§133）。
 func _draw_between(b: int, w: int) -> Dictionary:
-	if b < 0:
-		return {"value": w, "color": Stone.WHITE}
-	if w < 0:
-		return {"value": b, "color": Stone.BLACK}
-	# 两张不同 ⇒ 抽一张；两张相同 ⇒ 抽"算谁的"。**同一条流程**（2026-11-09 用户口令）。
-	var picker: int = Stone.BLACK if (randi() % 2) == 0 else Stone.WHITE
-	return {"value": b if picker == Stone.BLACK else w, "color": picker}
+	return _net._draw_between(b, w)
 
 
 ## 抽签（联机）：在两个座位各自选的**盘型 id**里抽一张。返回 `{value, color}`。
 func _draw_net_board() -> Dictionary:
-	return _draw_between(int(_board_pick.get(Stone.BLACK, -1)), int(_board_pick.get(Stone.WHITE, -1)))
+	return _net._draw_net_board()
 
 ## ====== 联机格数档（小 / 中 / 大 = 9×9 / 13×13 / 19×19）======
 ## 2026-11-03 用户口令「在选盘之前，区分棋盘格数很重要，这决定了对局的时间，必须在进入对局前
@@ -24551,18 +22420,15 @@ const SIZE_TIER_MIN_STEP: float = 1.25
 
 ## 档位号 → 可读名（"中档"）。越界退"中"（`_sized_tier` 的默认值就是 1）。
 func _size_tier_label(tier: int) -> String:
-	var t: int = clampi(tier, 0, SIZE_TIERS.size() - 1)
-	return str(SIZE_TIERS[t]["label"]) + "档"
+	return _net._size_tier_label(tier)
 
 ## 档位号 → 该档要写进 `GameConfig.board_size` 的枚举（唯一取法 = `SIZE_TIERS`）。
 func _size_tier_size(tier: int) -> int:
-	var t: int = clampi(tier, 0, SIZE_TIERS.size() - 1)
-	return int(SIZE_TIERS[t]["size"])
+	return _net._size_tier_size(tier)
 
 ## 档位号 → 该档的**格数带** `[lo, hi]`（`--netboardtest` ⑧ 的判据）。
 func _size_tier_range(tier: int) -> Array:
-	var t: int = clampi(tier, 0, SIZE_TIERS.size() - 1)
-	return SIZE_TIERS[t]["range"]
+	return _net._size_tier_range(tier)
 
 ## 把档位落到盘面参数上。
 ## ★★ 2026-11-06 之后这里**只有一步**：写枚举 → 交给 `_apply_board_size()`。
@@ -24570,103 +22436,26 @@ func _size_tier_range(tier: int) -> Array:
 ##   `_apply_board_size()` 里那张阶梯的**第二份抄写** ⇒ 已删（见 `SIZE_TIERS` 上面那段）。
 ##   ⚠️ 顺序仍是语义：盘型必须在调用前就落好（`_apply_board_size()` 要按盘型算环数/层数）。
 func _apply_size_tier(tier: int) -> void:
-	GameConfig.board_size = _size_tier_size(tier)
-	_apply_board_size(GameConfig.board_size)
+	_net._apply_size_tier(tier)
 
 ## 房主侧真换盘：档位 + 盘型 → `GameConfig` 三个字段 + 重生成几何 + 清盘面（谱头跟着重开）。
 ## ★ 为什么必须重生成而不是"沿用 `_ready()` 建的那张"：那张盘是**进局时**按房主菜单
 ##   造的，与双方刚选的两张无关；抽中的若是另一张，几何整套都得换
 ##   （顶点/瓷砖/邻接/盘型标记 —— 加入方那侧由 `_send_init()` 同一套载荷覆盖）。
 func _apply_net_board(bid: int) -> void:
-	GameConfig.board_type = bid
-	# ★★ 2026-11-06：联机**一律固定形状**。
-	#   为什么必须在这里显式清零：`board_random_shape` 是**本机菜单**的选择，两端各自不同 ——
-	#   房主选了「彭罗斯随机」而加入方没选，就会一端生随机形状、一端生固定盘，
-	#   而载荷里的顶点/邻接只在 `_send_init()` 时才覆盖 ⇒ 抽签那一刻两端**已经分叉**了。
-	#   （联机的"随机"由各自选盘 + 抽签表达，不是形状随机；见 `_pick_items()`。）
-	GameConfig.board_random_shape = false
-	# 格数档（2026-11-03）：盘型先落，再按这一档写 `board_size` + 让 `_apply_board_size()`
-	# 算出该盘该档的环数/层数/裁剪半径/目标格数（**阶梯只有那一份**）。
-	_apply_size_tier(_sized_tier)
-	# ★★ 2026-11-06：**无条件**重抽机器种子（原来只在随机档抽）。
-	#   理由：爱因斯坦三档现在全走**非随机**枚举（为了用 `hat_tiles` 精确指定格数），
-	#   而它的"选片"是由 `_rand_seed` 驱动的 ⇒ 不抽种子的话，同一档每次开局都是**同一张盘**
-	#   （"每局一张新盘"就没了）。其它盘型的固定档几何不吃种子 ⇒ 抽了也无副作用。
-	_rand_seed = _fresh_seed()
-	generate_board()
-	_adapt_to_screen()
-	if ai_engine:
-		ai_engine.setup(adjacency, AI_COLOR)
-		ai_engine.time_budget_ms = ai_time_ms
-		ai_engine.threads = GameConfig.ai_threads
-		ai_engine.root_width = GameConfig.ai_root_width
-	# ★ 这里**不需要**为"0 手谱"额外加守卫：`reset_game()` 一开头的
-	#   `_record_close_if_unfinished() → _record_flush(true) → GameRecord.mark_interrupted()`
-	#   自己就会对 0 手谱直接 return（"空谱不必入库"）。
-	#   2026-11-03 我先在这里写过一条 `if moves.is_empty(): _record = {}` —— 阴性对照把它拆掉后
-	#   判据**一条都没红**（棋谱目录条数不变）⇒ 那条守卫是**重复防线**（两道防线实际只有一道），
-	#   判据也是恒真式。按本工程口径：拆掉，不留"看着更安全"的死代码。
-	# 清盘面 + 重开谱（`reset_game()` 是"清盘面重下一局"的唯一入口，谱头随之读新的盘型/种子）
-	reset_game(true)
-	print("[联机] 本局棋盘已切到：%s｜%s（%d 格）｜种子 %d" % [
-		MenuModel.board_label(bid), _size_tier_label(_sized_tier), tiles.size(), _rand_seed])
+	_net._apply_net_board(bid)
 
 ## 进入对局（本地）：清准备/格数档/选盘覆盖层、切到 playing、刷新 HUD
 func _begin_play() -> void:
-	_net_phase = "playing"
-	_clear_wait_overlay()      # 进对局这一屏绝不与等待页并存（等待页只在 waiting 档存在）
-	_clear_ready_overlay()
-	_clear_size_tier_overlay()
-	_clear_board_pick_overlay()
-	_update_hud()
-	queue_redraw()
+	_net._begin_play()
 
 ## 玩家点「准备」：发送 ready 动作（server-authoritative）
 func _on_ready_pressed() -> void:
-	if _net_phase != "ready":
-		return
-	_net_send_action({"type": "ready", "color": _net_color})
+	_net._on_ready_pressed()
 
 ## 显示「准备」覆盖层（双方都需点击后才开始）
 func _show_ready_overlay() -> void:
-	_clear_ready_overlay()
-	_ready_layer = GameConfig.new_themed_layer()
-	_ready_layer.name = "ReadyOverlay"
-	_ready_layer.layer = 40
-	add_child(_ready_layer)
-	var panel := PanelContainer.new()
-	_ready_layer.add_child(panel)
-	GameConfig.style_dialog_panel(panel)
-	_center_popup(panel)
-	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 12)
-	panel.add_child(vb)
-	var title := Label.new()
-	title.text = "双方准备后开始"
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 22)
-	title.add_theme_color_override("font_color", GameConfig.dialog_title_color())
-	vb.add_child(title)
-	var hint := Label.new()
-	hint.name = "ReadyHint"
-	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	hint.add_theme_font_size_override("font_size", 15)
-	hint.add_theme_color_override("font_color", GameConfig.dialog_text_color())
-	vb.add_child(hint)
-	_ready_hint = hint
-	var ready_btn := Button.new()
-	ready_btn.name = "ReadyBtn"
-	ready_btn.text = "准备"
-	ready_btn.focus_mode = Control.FOCUS_NONE
-	ready_btn.custom_minimum_size = Vector2(220, 48)
-	# ★ "已准备"那一档要**禁用**（`_update_ready_overlay()` 会写 `disabled = true`），
-	#   所以这里必须用带 `disabled` 态的样式 —— 页面档 `style_theme_button()` 已经补过这一态，
-	#   而下面 `_ready_btn` 那处修好之前，那个禁用态**根本走不到**（见那里的注）。
-	GameConfig.style_dialog_button(ready_btn)
-	ready_btn.pressed.connect(_on_ready_pressed)
-	vb.add_child(ready_btn)
-	_ready_btn = ready_btn
-	_update_ready_overlay()
+	_net._show_ready_overlay()
 
 ## 根据本人是否已准备，刷新「准备」按钮文案/可用状态
 ## ★★ 2026-10-15 修（真 bug，与本轮"按钮接线"同一族）：这里原来写的是
@@ -24675,46 +22464,10 @@ func _show_ready_overlay() -> void:
 ##   症状：点了「准备」之后按钮文案不变、也不变灰，玩家看到的是"点了没反应"
 ##   （而网络状态其实是好的：`_ready_set` 已经记上了）。⇒ 改成读成员（一处写一处读）。
 func _update_ready_overlay() -> void:
-	if _ready_layer == null:
-		return
-	var btn: Button = _ready_btn
-	if btn == null or not is_instance_valid(btn):
-		return
-	var me_ready: bool = _ready_set.get(_net_color, false)
-	if me_ready:
-		btn.text = "已准备（等待对方）"
-		btn.disabled = true
-	else:
-		btn.text = "准备"
-		btn.disabled = false
-	# ★ 2026-10-21：这一行要把「谁执哪一色」和「两边各自准备好没有」都说清楚。
-	#   座位可选之后，"你执黑还是白"不再是恒定事实（房主可能执白），而准备阶段正是
-	#   玩家唯一能确认这件事的时刻；只写「等待双方都点击准备」会让执白的人一直以为
-	#   自己执黑（进局后 HUD 才纠正，已经落子了）。
-	# ★ 2026-11-02：删掉第三行「双方都点「准备」后才开始对局」—— 上方那个按钮就叫
-	#   「准备」、两色状态行已经把"谁好了 / 谁没好"列出来，再说一遍是纯啰嗦。
-	# ★ 2026-11-03：但**下一阶段要做什么**必须说出来 —— 准备之后不再是直接开局，
-	#   而是「各选一张棋盘」（见 `_enter_board_pick()`）。不写这一句，玩家点完准备会以为卡住了。
-	# ★ 2026-11-09：这一行必须写明「颜色还会变」—— 新规则下抽中谁的盘谁执白，
-	#   准备阶段显示的颜色只是**抽签前**的暂定值。不写这一句，被翻色的那一方进局后
-	#   会以为 HUD 出错了（它明明记得自己是黑）。
-	if _ready_hint != null and is_instance_valid(_ready_hint):
-		var mine: String = "黑" if _net_color == Stone.BLACK else "白"
-		var theirs: String = "白" if _net_color == Stone.BLACK else "黑"
-		_ready_hint.text = "你执%s，对方执%s\n抽中谁选的棋盘，谁执白\n黑方%s，白方%s\n准备后各选一张棋盘" % [
-				mine, theirs,
-				"已准备" if _ready_set.has(Stone.BLACK) else "未准备",
-				"已准备" if _ready_set.has(Stone.WHITE) else "未准备"]
+	_net._update_ready_overlay()
 
 func _clear_ready_overlay() -> void:
-	if _ready_layer != null and is_instance_valid(_ready_layer):
-		_ready_layer.queue_free()
-	_ready_layer = null
-	# ★ 清空点也是写点（铁律 8）：成员跟着一起清 —— 留着指向已 `queue_free()` 的按钮，
-	#   下一轮 `_update_ready_overlay()` 就会写到一个死节点上（`is_instance_valid` 兜住，
-	#   但那是兜底、不是契约）。
-	_ready_btn = null
-	_ready_hint = null
+	_net._clear_ready_overlay()
 
 ## ====== 阶段三：房主先定格数档，再各选一张棋盘（2026-11-03）======
 ## 用户口令（两句，按顺序落地）：
@@ -24727,75 +22480,17 @@ func _clear_ready_overlay() -> void:
 ## ★ 格数档由**房主单选**（用户 2026-11-03 裁决）：两人必须用同一档，各选再抽会让
 ##   "开局前多一步无谓的博弈"——而这一档的语义是"这局打多久"，不是"我要什么"。
 func _enter_size_tier() -> void:
-	if _net_phase == "sizing":
-		return
-	_net_phase = "sizing"
-	_sized_tier = -1            # -1 = 还没选（`_apply_size_tier()` 的默认值 1 只兜漏选路径）
-	_show_size_tier_overlay()
+	_net._enter_size_tier()
 
 ## 房主点某一档：发给对端（房主本地即权威 ⇒ `_apply_action()` 会立刻应用并广播）。
 ## ★ 加入方**没有**这个按钮（`_show_size_tier_overlay()` 只替补位文字），
 ##   而且即使有人改包发上来，`_validate_action()` 也会以"只有房主能定格数档"拒掉。
 func _on_size_tier_pressed(tier: int) -> void:
-	if _net_phase != "sizing":
-		return
-	if not _is_net_server():
-		return
-	_net_send_action({"type": "size_pick", "color": _net_color,
-		"tier": clampi(tier, 0, SIZE_TIERS.size() - 1)})
+	_net._on_size_tier_pressed(tier)
 
 ## 格数档浮层：房主三颗按钮（带格数范围），加入方一行等待文字。
 func _show_size_tier_overlay() -> void:
-	_clear_ready_overlay()
-	_clear_size_tier_overlay()
-	_size_layer = GameConfig.new_themed_layer()
-	_size_layer.name = "SizeTierOverlay"
-	_size_layer.layer = 40
-	add_child(_size_layer)
-	var panel := PanelContainer.new()
-	_size_layer.add_child(panel)
-	GameConfig.style_dialog_panel(panel)
-	_center_popup(panel)
-	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 12)
-	panel.add_child(vb)
-	var title := Label.new()
-	title.text = "先定本局格数"
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 22)
-	title.add_theme_color_override("font_color", GameConfig.dialog_title_color())
-	vb.add_child(title)
-	var hint := Label.new()
-	hint.name = "SizeHint"
-	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	hint.add_theme_font_size_override("font_size", 15)
-	hint.add_theme_color_override("font_color", GameConfig.dialog_text_color())
-	vb.add_child(hint)
-	_size_hint = hint
-	_size_btns.clear()
-	# 加入方：只有等待文字，**不画按钮**（画了又点不动 = "点了没反应"，本项目最忌讳那一家）
-	if _is_net_server():
-		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 10)
-		row.alignment = BoxContainer.ALIGNMENT_CENTER
-		vb.add_child(row)
-		for i in SIZE_TIERS.size():
-			var b := Button.new()
-			b.name = "SizeTier%d" % i
-			b.set_meta("tier", i)
-			b.focus_mode = Control.FOCUS_NONE
-			b.custom_minimum_size = Vector2(132, 56)
-			GameConfig.style_dialog_button(b)
-			b.pressed.connect(_on_size_tier_pressed.bind(i))
-			row.add_child(b)
-			_size_btns.append(b)
-	var note := Label.new()
-	note.text = "格数决定对局时长；同一档在不同盘型下格数不同（见各档范围）。"
-	note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	note.add_theme_font_size_override("font_size", 14)
-	note.add_theme_color_override("font_color", GameConfig.dialog_text_color())
-	vb.add_child(note)
-	_update_size_tier_overlay()
+	_net._show_size_tier_overlay()
 
 ## 格数档浮层的唯一派生点：按钮文案（档名 + 该档的格数范围）与提示行。
 ## ★ 这里**不派生"已选"态**：点下去之后 `_apply_action()` 会在同一帧里清掉本浮层并进选盘
@@ -24803,24 +22498,10 @@ func _show_size_tier_overlay() -> void:
 ##   永远不会被看见的代码（本工程口径：看着更安全的死分支比没有更危险）。
 ##   防连点由 `_on_size_tier_pressed()` 的 phase 闸负责，不靠按钮 disabled。
 func _update_size_tier_overlay() -> void:
-	if _size_layer == null or not is_instance_valid(_size_layer):
-		return
-	for i in _size_btns.size():
-		var b: Button = _size_btns[i]
-		if b == null or not is_instance_valid(b):
-			continue
-		var tier: int = int(b.get_meta("tier", i))
-		b.text = "%s\n%s" % [str(SIZE_TIERS[tier]["label"]), str(SIZE_TIERS[tier]["hint"])]
-	if _size_hint != null and is_instance_valid(_size_hint):
-		_size_hint.text = "由房主选定，双方使用同一档" if _is_net_server() \
-			else "等待房主选择格数…"
+	_net._update_size_tier_overlay()
 
 func _clear_size_tier_overlay() -> void:
-	if _size_layer != null and is_instance_valid(_size_layer):
-		_size_layer.queue_free()
-	_size_layer = null
-	_size_hint = null
-	_size_btns.clear()
+	_net._clear_size_tier_overlay()
 
 ## ====== 阶段四：双方各选一张棋盘 ======
 ## 用户口令：「先确认两个人之后，每个人各选一张图，然后在这两张图里面随机选取一个开始对局」。
@@ -24831,39 +22512,17 @@ func _clear_size_tier_overlay() -> void:
 ## ★ 两端各自本地进入这一阶段：房主应用 ready + 广播，加入方回放同一条 apply
 ##   ⇒ 两边的 `_ready_set` 同时凑齐 ⇒ `_on_ready()` 里那条判据两边都成立。
 func _enter_board_pick() -> void:
-	if _net_phase == "picking":
-		return
-	_net_phase = "picking"
-	_board_pick = {}
-	_open_pick_ui()
+	_net._enter_board_pick()
 
 ## 玩家点「选这张」：发给房主（server-authoritative）。
 ## ★ 与「准备」同一条纪律：**不做本地乐观更新** —— 状态等房主应用 + 广播回来再落
 ##   （否则"我选了"与"对端知道我选了"会有一段看不见的分叉窗口）。
 func _on_board_pick_pressed(bid: int) -> void:
-	if _net_phase != "picking":
-		return
-	_net_send_action({"type": "board_pick", "color": _net_color, "board": bid})
+	_net._on_board_pick_pressed(bid)
 
 ## 权威应用：记下这一方选的盘，两边都选完了 ⇒ 房主抽签开局。
 func _on_board_pick(color: int, bid: int) -> void:
-	if _net_phase != "picking":
-		return
-	# 「随机」哨兵**只许房主消化**（见 `_normalize_net_action()`）。加入方在这里收到哨兵 =
-	# 归一化那一步断了 ⇒ 直接丢弃：宁可少一张选盘，也不要两端各掷一次——
-	# 那会让抽签结果不同，而对局从第一手就分叉，且一条错都不报。
-	if bid == NET_PICK_RANDOM:
-		return
-	# 非法 id 静默丢弃（脏包 / 旧版本端）：宁可少一条选盘，也不许把一张不存在的盘交给生成器
-	# （`generate_board()` 的 `_` 分支会把它当成彭罗斯 —— 那就成了"抽到第三张"）。
-	# ★ 2026-11-06：这里判 `board_id_valid()` 就够 —— 别名「随机」盘型已删除
-	#   （棋盘栏改成「盘型 × 随机形状」，随机由各自选盘 + 抽签表达）。id 无效仍静默丢弃。
-	if not MenuModel.board_id_valid(bid):
-		return
-	_board_pick[color] = bid
-	queue_redraw()
-	if _is_net_server() and _board_pick.has(Stone.BLACK) and _board_pick.has(Stone.WHITE):
-		_host_start_game()
+	_net._on_board_pick(color, bid)
 
 ## 「帮我抽一张」怎么掷：**从五张真盘里均匀抽一张**。
 ## ★ 真源 = `MenuModel.board_ids()`（8 个选项去重后的 5 个盘型 id；筝形/爱因斯坦没有随机版，
@@ -24871,10 +22530,7 @@ func _on_board_pick(color: int, bid: int) -> void:
 ##   而抽出来的是**盘型**，与形状随机无关 —— 联机一律固定形状，见 `_apply_net_board()`。
 ## ★ 只有房主调它（`_normalize_net_action()` 是唯一调用点），所以两端不会各掷一次。
 func _roll_board_pick() -> int:
-	var ids: Array = MenuModel.board_ids()
-	if ids.is_empty():
-		return GameConfig.BOARD_PENROSE
-	return int(ids[randi() % ids.size()])
+	return _net._roll_board_pick()
 
 
 ## 房主侧（= 权威方）的动作归一化：把「随机」哨兵换成**具体**盘 id。
@@ -24886,14 +22542,7 @@ func _roll_board_pick() -> int:
 ## ★ 非 `board_pick` / 非哨兵的动作**原样返回**（不 duplicate、不做任何加工 —— 保持"归一化是
 ##   恒等变换"这条退化保证：既有动作的路径一个字节都不变）。
 func _normalize_net_action(action: Dictionary) -> Dictionary:
-	if str(action.get("type", "")) != "board_pick":
-		return action
-	if int(action.get("board", -1)) != NET_PICK_RANDOM:
-		return action
-	var a: Dictionary = action.duplicate()
-	a["board"] = _roll_board_pick()
-	print("[联机] 「随机」已代抽：%s" % MenuModel.board_label(int(a["board"])))
-	return a
+	return _net._normalize_net_action(action)
 
 ## ====== 选盘界面（自绘 · 就长在棋盘那块地方）======
 ## 2026-11-11 用户口令：「不要把选棋盘做成弹窗，选棋盘之前不要生成棋盘，就在棋盘那个空间
@@ -24911,110 +22560,28 @@ func _normalize_net_action(action: Dictionary) -> Dictionary:
 ##   `_pick_time_left`（倒计时）。别再加「当前选中」之类的缓存 —— 选中的真相在 `_board_pick`
 ##   （联机）与 `_local_pick`（本地）里，这里只派生。
 func _open_pick_ui() -> void:
-	_clear_ready_overlay()
-	_pick_open = true
-	_pick_hover = -1
-	_pick_time_left = PICK_SECONDS
-	_pick_scroll = 0.0
-	_pick_scroll_target = 0.0
-	_pick_draw_phase = 0
-	_pick_draw_t = 0.0
-	_pick_drawn.clear()
-	_pick_dragging = false
-	# HUD 与左右抽屉都是 CanvasLayer（恒画在本 Node2D 之上）⇒ 不收起的话选盘画面上会浮着
-	# 身份槽 / 聊天区 / 一排按钮。可见性**不在这里写**：它由 `_update_hud()` 按 `_pick_open`
-	# 统一派生（唯一写点），这里只负责喊一声。
-	_update_hud()
-	_pick_layout()
-	# 轮盘一进来就停在"当前待选"那张上（座位0 预填了菜单里选的盘 ⇒ 它就在正中），
-	# 不让玩家面对一个停在第一张的空轮盘。
-	var fi: int = _pick_index_for_value(int(_local_pick.get(_local_pick_turn, -1)))
-	if fi >= 0:
-		_pick_scroll = _pick_scroll_for_index(fi)
-		_pick_scroll_target = _pick_scroll
-		# ★ 改了滚动量必须**重排一遍**：`_pick_cards` 里的 rect 是上一次布局按旧滚动量算出来的，
-		#   不重排的话第一帧的命中会按"旧位置"判 ⇒ 一进来点正中的卡点不中（静默）。
-		_pick_layout()
-	queue_redraw()
+	_net._open_pick_ui()
 
 ## 选盘界面的**唯一**关闭点。原名沿用 `_clear_board_pick_overlay()`：调用点很多
 ## （掉线清理 / `_begin_play()` / `_local_finish_pick()` / 自检），而它现在的语义
 ## 正是「把选盘界面收掉」—— 改名只会让那一串调用点跟着漂一遍，收益为零。
 func _clear_board_pick_overlay() -> void:
-	if not _pick_open and _pick_cards.is_empty():
-		return
-	_pick_open = false
-	_pick_hover = -1
-	_pick_time_left = 0.0
-	_pick_cards.clear()
-	_pick_slots.clear()
-	_pick_strip = Rect2()
-	_pick_confirm = Rect2()
-	_pick_prev = Rect2()
-	_pick_next = Rect2()
-	_pick_scroll = 0.0
-	_pick_total = 0.0
-	_pick_scroll_target = 0.0
-	_pick_card_w = 0.0
-	_pick_card_gap = 0.0
-	_pick_name_h = 0.0
-	_pick_draw_phase = 0
-	_pick_draw_t = 0.0
-	_pick_drawn.clear()
-	_pick_dragging = false
-	# ★ 盘要重排一次：选盘期间抽屉/HUD 是收起的（`board_area()` 因此按整页算），而盘通常是在
-	#   **收界面之前**生成的（`_apply_local_board()` / `_apply_net_board()` 都排在前面）——
-	#   不重排的话盘会按"没有抽屉"的宽度摆好，抽屉一回来就被压掉两条边。
-	#   `_adapt_to_screen()` 幂等（同一个 bbox 缩放两次结果不变），所以多调一次只花一次重算。
-	if not tiles.is_empty():
-		_adapt_to_screen()
-	_update_hud()
-	queue_redraw()
+	_net._clear_board_pick_overlay()
 
 ## 倒计时推进。
 ## ★ 必须在 `_process()` 那句「没有动画就早退」**之前**调用 —— 选盘阶段 `_place_anims` 恒空，
 ##   放到早退之后就变成「秒数永远停在 30、也永远不触发随机」（本工程「闸放错位置」同族）。
 func _tick_board_pick(delta: float) -> void:
-	# 轮盘滑行**不受倒计时影响**：抽签开始后倒计时归零，但"滑到抽中的那张"还要继续走完。
-	if _pick_open:
-		_tick_pick_glide(delta)
-	if _pick_draw_phase != 0:
-		_tick_pick_draw(delta)
-		return
-	if not _pick_open or _pick_time_left <= 0.0:
-		return
-	_pick_time_left = maxf(_pick_time_left - delta, 0.0)
-	queue_redraw()          # 秒数与进度环每帧都在动
-	if _pick_time_left <= 0.0:
-		_pick_timeout()
+	_net._tick_board_pick(delta)
 
 ## 吸附滑行（指数趋近，与帧率无关）。拖拽期间不动 —— 那一会儿 `_pick_scroll` 归手管。
 func _tick_pick_glide(delta: float) -> void:
-	if _pick_dragging or is_equal_approx(_pick_scroll, _pick_scroll_target):
-		return
-	_pick_scroll = lerpf(_pick_scroll, _pick_scroll_target, 1.0 - exp(-PICK_SNAP_SPEED * delta))
-	if absf(_pick_scroll - _pick_scroll_target) < 0.4:
-		_pick_scroll = _pick_scroll_target      # 收尾：不留一个永远差 0.3px 的残量
-	queue_redraw()
+	_net._tick_pick_glide(delta)
 
 ## 抽签动画推进：交替亮（阶段1）→ 结果定格（阶段2）→ 落地（`_local_apply_pick()`）。
 ## ★ 阶段2 里卡片栏滑到抽中的那一张，玩家看到的是"就它了"而不是一个字幕。
 func _tick_pick_draw(delta: float) -> void:
-	if _pick_freeze:
-		return                  # 截图目检：定格在揭晓那一帧
-	_pick_draw_t += delta
-	if _pick_draw_phase == 1 and _pick_draw_t >= PICK_FLIP_SECONDS:
-		_pick_draw_phase = 2
-		_pick_draw_t = 0.0
-		var fi: int = _pick_index_for_value(int(_pick_drawn.get("value", -1)))
-		if fi >= 0:
-			_pick_scroll_target = _pick_scroll_for_index(fi)
-	elif _pick_draw_phase == 2 and _pick_draw_t >= PICK_RESULT_SECONDS:
-		_pick_draw_phase = 0
-		_pick_draw_t = 0.0
-		_local_apply_pick()
-		return
-	queue_redraw()
+	_net._tick_pick_draw(delta)
 
 ## 倒计时归零：**没选的座位按随机落地**（用户口令「倒计时结束仍不选则默认随机」）。
 ## ★ 联机只有房主执行代抽：它是权威方，代抽走 `NET_PICK_RANDOM` ⇒ `_normalize_net_action()`
@@ -25027,35 +22594,7 @@ func _tick_pick_draw(delta: float) -> void:
 ##     而"没人量的实现"下一步就是"没人管的实现"。但也**别**把它们当成生产行为来读 ——
 ##     玩家在练习侧根本见不到倒计时。
 func _pick_timeout() -> void:
-	if game_mode == ONLINE:
-		if not _is_net_server():
-			return
-		for seat in [Stone.BLACK, Stone.WHITE]:
-			if _net_phase != "picking":
-				return      # 上一条代抽已经把局面推进到 playing 了
-			if _board_pick.has(int(seat)):
-				continue
-			print("[联机] 选盘超时 ⇒ %s 由房主代抽一张" % _pick_seat_name(int(seat)))
-			_net_send_action({"type": "board_pick", "color": int(seat), "board": NET_PICK_RANDOM})
-		return
-	# 人机：**没有"未选的座位"** —— 布局上是"一张盘（预填=上一局那张）+ 一个执色
-	#   （默认黑）"，两样一进来就都有值 ⇒ 超时的语义只能是"就按现在显示的开局"。
-	#   ★ **不许**在这里换成随机：用户口令「倒计时结束仍不选则默认随机」说的是"没选"，
-	#     而人机这边预填的那张**就是**当前的选择；再掷一次骰子会让"我盯着看的那张盘"
-	#     变成另一张（而且没有任何提示）。
-	if game_mode == VS_AI:
-		print("[本局] 选盘超时 ⇒ 人机按当前显示的那张落地：%s ｜ 你执%s" % [
-			_local_opt_label(int(_local_pick.get(Stone.BLACK, -1))),
-			"黑" if _ai_pick_color == Stone.BLACK else "白"])
-		_local_finish_pick()
-		return
-	# 本地：先补**当前轮次**那张（预填的那份不算「选过了」—— 玩家一下都没点）
-	_local_pick[_local_pick_turn] = _roll_local_pick()
-	for seat in [Stone.BLACK, Stone.WHITE]:
-		if not _local_pick.has(int(seat)):
-			_local_pick[int(seat)] = _roll_local_pick()
-	print("[本局] 选盘超时 ⇒ 未选的座位随机落地，抽签开局")
-	_local_pick_maybe_finish()
+	_net._pick_timeout()
 
 ## 截图目检（`--screenshot --shotpick --shotdraw[=1|2]`）：造一个"两人的盘都选好了、抽签已揭晓"
 ## 的定格画面。`value=2`（立方体随机）被白方（座位1）抽中 ⇒ 座位0 执黑、座位1 执白。
@@ -25073,67 +22612,31 @@ func _pick_timeout() -> void:
 ##   ⇒ 看图时只判**几何与观感**（卡片大小 / 间距 / 光晕 / 不压暗 / 字读不读得出），
 ##     别拿它当"玩家所见"的证据。
 func _setup_shot_pick_draw(phase: int) -> void:
-	if not _pick_open:
-		return
-	game_mode = LOCAL
-	_local_pick[Stone.BLACK] = 0
-	_local_pick[Stone.WHITE] = 2
-	_pick_drawn = {"value": 2, "color": Stone.WHITE}
-	_pick_time_left = 0.0
-	_pick_freeze = true
-	_pick_draw_phase = clampi(phase, 1, 2)
-	_pick_draw_t = 0.0
-	var fi: int = _pick_index_for_value(2)
-	if fi >= 0:
-		_pick_scroll_target = _pick_scroll_for_index(fi)
-		_pick_scroll = _pick_scroll_target
-	_pick_layout()
-	queue_redraw()
+	_net._setup_shot_pick_draw(phase)
 
 ## 目检档：把轮盘直接停在第 `i` 张（截图用，不写任何选盘记录）。
 func _setup_shot_pick_focus(i: int) -> void:
-	if not _pick_open or _pick_cards.is_empty():
-		return
-	_pick_scroll_target = _pick_scroll_for_index(clampi(i, 0, _pick_cards.size() - 1))
-	_pick_scroll = _pick_scroll_target
-	_pick_layout()
-	queue_redraw()
+	_net._setup_shot_pick_focus(i)
 
 ## 目检档（人机专用）：把"你执黑 / 你执白"两档各冻一次
 ## （`0` = 黑，`1` = 白；走**真实写点** `_set_ai_pick_color()`，不直接改成员）。
 func _setup_shot_pick_color(which: int) -> void:
-	if not _pick_open:
-		return
-	game_mode = VS_AI
-	_set_ai_pick_color(Stone.BLACK if which == 0 else Stone.WHITE)
-	_pick_layout()
-	queue_redraw()
+	_net._setup_shot_pick_color(which)
 
 ## `--shotcolor=N` 里的 N（-1 = 没给）。
 func _shot_color_arg() -> int:
-	for a in _argv():
-		if a.begins_with("--shotcolor="):
-			return int(a.split("=")[1])
-	return -1
+	return _net._shot_color_arg()
 
 ## `--shotfocus=N` 里的 N（-1 = 没给）。
 func _shot_focus_arg() -> int:
-	for a in _argv():
-		if a.begins_with("--shotfocus="):
-			return int(a.split("=")[1])
-	return -1
+	return _net._shot_focus_arg()
 
 
 ## `--shotdraw[=N]` 里的 N（缺省 2 = 结果定格；**-1 = 没给这个 flag**）。
 ## ★ 必须是"含 `--shotdraw=` 前缀"的判断：`"--shotdraw" in _argv()` 匹配不到带 `=N` 的那一份
 ##   （本轮实测：`--shotdraw=1` 静默不生效，截出来的还是普通选盘画面）。
 func _shot_pick_phase() -> int:
-	for a in _argv():
-		if a == "--shotdraw":
-			return 2
-		if a.begins_with("--shotdraw="):
-			return int(a.split("=")[1])
-	return -1
+	return _net._shot_pick_phase()
 
 ## 选盘界面的项清单。
 ## ★ 联机只铺**盘型**（`MenuModel.board_ids()` = 去重后的 5 个 id）；本地/人机铺
@@ -25142,29 +22645,14 @@ func _shot_pick_phase() -> int:
 ## ★ 两端都追加一张「随机」卡：它表达的是「让系统替我掷」，与五张真盘是同一件事（我在挑盘），
 ##   所以必须摆在同一个网格里（放到别处读起来像「另一种操作」）。
 func _pick_items() -> Array:
-	var out: Array = []
-	if game_mode == ONLINE:
-		for k in MenuModel.board_ids():
-			var bid: int = int(k)
-			out.append({"kind": "board", "board": bid, "random": false,
-				"value": bid, "label": MenuModel.board_label(bid)})
-	else:
-		for i in MenuModel.board_options().size():
-			var o: Dictionary = MenuModel.board_option_at(i)
-			out.append({"kind": "board", "board": int(o["board"]), "random": bool(o["random"]),
-				"value": i, "label": MenuModel.board_option_label(int(o["board"]), bool(o["random"]))})
-	out.append({"kind": "random", "board": NET_PICK_RANDOM, "random": false,
-		"value": NET_PICK_RANDOM, "label": "随机"})
-	return out
+	return _net._pick_items()
 
 ## 选盘界面自己的矩形：**整页**（只扣 `board_margin()`）。
 ## ★ 为什么不用 `board_area()`：那条矩形会为抽屉让位，而选盘这一屏抽屉是收起的
 ##   （见 `_open_pick_ui()`）—— 用它会白留两条 ~190px 的竖带，卡片被迫挤成两列。
 ##   「棋盘那个空间」在抽屉收起时**就是整页**，两者在这里本来就是同一件事。
 func _pick_area() -> Rect2:
-	var vs: Vector2 = get_viewport_rect().size
-	var m: float = GameConfig.board_margin() + (board_panel_pad if board_panel_enabled else 0.0)
-	return Rect2(m, m, maxf(vs.x - 2.0 * m, 1.0), maxf(vs.y - 2.0 * m, 1.0))
+	return _net._pick_area()
 
 
 ## 布局的**唯一**算点：中上部两个座位槽 + 中下部一条**可横向滚动**的棋盘栏 + 底部提交。
@@ -25173,65 +22661,7 @@ func _pick_area() -> Rect2:
 ## ★ 每帧重算：窗口尺寸与滚动位置都在变；缓存一份几何就得再写一个"什么时候失效"的判据 ——
 ##   那种判据漏一次就是"点了没反应"（静默）。
 func _pick_layout() -> void:
-	var items: Array = _pick_items()
-	var area: Rect2 = _pick_area()
-	var n: int = items.size()
-	var gap: float = 18.0
-	var head_h: float = 104.0                        # 标题 + 两行说明（倒计时环在这一带的右端）
-	var foot_h: float = 16.0 if game_mode == ONLINE else 78.0
-	var body_h: float = maxf(area.size.y - head_h - foot_h, 120.0)
-	# ---- 中上部：两个座位槽（座位0 左 / 座位1 右）----
-	var slot_h: float = clampf(body_h * 0.34, 96.0, 300.0)
-	var slot_gap: float = 18.0
-	var slot_w: float = maxf((area.size.x - slot_gap) * 0.5, 80.0)
-	var sy: float = area.position.y + head_h
-	_pick_slots = [
-		Rect2(area.position.x, sy, slot_w, slot_h),
-		Rect2(area.position.x + slot_w + slot_gap, sy, slot_w, slot_h),
-	]
-	# ---- 中下部：可横向滚动的棋盘栏 ----
-	# ★ 栏高由**卡片**定，不是"吃掉剩下的全部高度"：后者在竖屏上会把卡片孤立在一块
-	#   八百像素的空地中间（实测），上下两片空白比卡片还大。先定卡高，再让栏包住它。
-	var lower_y: float = sy + slot_h + gap
-	var lower_h: float = maxf(area.position.y + area.size.y - foot_h - lower_y, 90.0)
-	# 卡片 = **一个圆形棋盘 + 下面一行字**（不再有卡片底板），所以宽度就是棋盘的直径。
-	# 大小仍按页宽定标，但被栏高夹的时候要把"正中放大"的余量与名字带一起算进去，
-	# 否则放大后的棋盘会顶出栏外、被 clip 削掉一条边。
-	var name_h: float = 26.0
-	var avail: float = maxf(lower_h - 14.0, 90.0) / (1.0 + PICK_FOCUS_SCALE) - name_h
-	var cw: float = minf(clampf(area.size.x / 2.8, 100.0, 300.0), maxf(avail, 72.0))
-	var ch: float = cw + name_h
-	var strip_h: float = ch * (1.0 + PICK_FOCUS_SCALE) + 14.0
-	var strip_y: float = lower_y + maxf((lower_h - strip_h) * 0.5, 0.0)
-	_pick_strip = Rect2(area.position.x, strip_y, area.size.x, strip_h)
-	# 循环轮盘几何：一圈 = n 张卡 + **n 个**间距（首尾之间也要留缝 —— 它是圈，不是排）。
-	# ★ "两端各留半张卡"那一套（旧 `_pick_side_pad`）在这里是**多余**的：圈上任何一张
-	#   都能滚到正中，不存在"第一张停不到中间"的问题。
-	_pick_card_w = cw
-	_pick_card_gap = gap
-	_pick_name_h = name_h
-	_pick_cards_y = strip_y + (strip_h - ch) * 0.5
-	_pick_total = (cw + gap) * float(maxi(n, 1))
-	# 位置没有上下限 ⇒ 每帧把"当前"和"目标"一起减掉整数圈：差值不变，
-	# 滑行方向不会被归一打断，数值也不会无限长大。
-	if _pick_total > 1.0:
-		var k: float = floorf(_pick_scroll / _pick_total) * _pick_total
-		_pick_scroll -= k
-		_pick_scroll_target -= k
-	_pick_cards.clear()
-	_pick_cards.append_array(items)
-	# ---- 轮盘左右两颗切换按钮（贴在栏的两端，竖直居中）----
-	var ab: float = clampf(ch * 0.30, 40.0, 56.0)
-	var ay: float = _pick_strip.get_center().y - ab * 0.5
-	_pick_prev = Rect2(area.position.x + 4.0, ay, ab, ab)
-	_pick_next = Rect2(area.end.x - ab - 4.0, ay, ab, ab)
-	# ---- 底部：提交（联机没有这一颗 —— 选完就是选完）----
-	if game_mode == ONLINE:
-		_pick_confirm = Rect2()
-	else:
-		var bw: float = minf(260.0, area.size.x * 0.44)
-		_pick_confirm = Rect2(Vector2(area.position.x + (area.size.x - bw) * 0.5,
-			area.position.y + area.size.y - foot_h + 16.0), Vector2(bw, 46.0))
+	_net._pick_layout()
 
 
 ## 命中：卡片矩形来自 `_pick_layout()`（与绘制同一份数据），且**只在栏内**算命中 ——
@@ -25239,302 +22669,113 @@ func _pick_layout() -> void:
 ## ★ 命中用**放大后**的矩形（`_pick_card_rect`），与绘制同一份 —— 否则中间的卡看着大一圈、
 ##   边缘那圈却点不中。多张重叠时取离点击点**最近的那张中心**（正中的卡自然胜出）。
 func _pick_card_at(p: Vector2) -> int:
-	if not _pick_strip.has_point(p):
-		return -1
-	var best: int = -1
-	var best_d: float = INF
-	for i in _pick_cards.size():
-		var rr: Rect2 = _pick_card_rect(i)
-		if rr.size.x <= 0.0 or not rr.has_point(p):
-			continue
-		var d: float = absf(p.x - rr.get_center().x)
-		if d < best_d:
-			best_d = d
-			best = i
-	return best
+	return _net._pick_card_at(p)
 
 
 ## 第 i 张卡的**视觉**矩形（圆形棋盘 + 下面一行字的那一整个盒子，已按放大系数缩放）。
 ## ★ 位置不存：每帧从 `_pick_scroll` 现算（`_pick_card_center_x()`）。存一份就得再写一个
 ##   "什么时候失效"的判据，那种判据漏一次就是"看着在那、点不中"（静默）。
 func _pick_card_rect(i: int) -> Rect2:
-	if i < 0 or i >= _pick_cards.size() or _pick_card_w <= 0.0:
-		return Rect2()
-	var k: float = _pick_card_scale(i)
-	var base := Vector2(_pick_card_w, _pick_card_w + _pick_name_h)
-	var s: Vector2 = base * k
-	var c := Vector2(_pick_card_center_x(i), _pick_cards_y + base.y * 0.5)
-	return Rect2(c - s * 0.5, s)
+	return _net._pick_card_rect(i)
 
 
 ## 第 i 张在**圈上**的中心 x —— 循环：走出半圈就从另一边绕回来。
 ## `raw` 是"这张相对正中的位移"，归一化到 (-total/2, total/2] 拿到的就是离正中最近的那一份。
 func _pick_card_center_x(i: int) -> float:
-	var cx: float = _pick_strip.get_center().x
-	if _pick_total <= 1.0 or _pick_card_w <= 0.0:
-		return cx
-	var raw: float = float(i) * (_pick_card_w + _pick_card_gap) - _pick_scroll
-	var t: float = raw - floorf((raw + _pick_total * 0.5) / _pick_total) * _pick_total
-	return cx + t
+	return _net._pick_card_center_x(i)
 
 
 ## 放大系数：正中 = 1+PICK_FOCUS_SCALE，隔开一张就退回 1.0（1.35 个直径之外不再放大）。
 ## ★ 衰减半径要**小于**卡宽+间距：否则相邻的两张也几乎一样大，"正中那张"就看不出来。
 func _pick_card_scale(i: int) -> float:
-	if _pick_card_w <= 0.0:
-		return 1.0
-	var d: float = absf(_pick_card_center_x(i) - _pick_strip.get_center().x)
-	var span: float = maxf(_pick_card_w * 1.35, 1.0)
-	return 1.0 + PICK_FOCUS_SCALE * clampf(1.0 - d / span, 0.0, 1.0)
+	return _net._pick_card_scale(i)
 
 
 ## 让第 i 张停在正中所需的滚动量。**循环 ⇒ 取最近的那一份**：从第 1 张左滚一张到第 9 张
 ## 是"往回退一格"，不是"绕大半圈" —— 少了这条，箭头会随机地闪到远处再滑回来。
 func _pick_scroll_for_index(i: int) -> float:
-	if _pick_total <= 1.0 or _pick_cards.is_empty():
-		return _pick_scroll
-	var step: float = _pick_card_w + _pick_card_gap
-	var want: float = float(posmod(i, _pick_cards.size())) * step
-	# 差值归一到 (-total/2, total/2]：正数=往后滚，负数=往前滚，绝对值 ≤ 半圈。
-	var d: float = fposmod(want - _pick_scroll + _pick_total * 0.5, _pick_total) - _pick_total * 0.5
-	return _pick_scroll + d
+	return _net._pick_scroll_for_index(i)
 
 
 ## 滚动量为 s 时，正中停着哪一张（四舍五入 ⇒ 过半才算换张，手感与轮盘一致）。
 ## ★ 结果取模一圈：圈上没有"第 0 张之前"，`posmod` 就是循环本身的表达。
 func _pick_index_at_scroll(s: float) -> int:
-	if _pick_cards.is_empty():
-		return -1
-	var step: float = _pick_card_w + _pick_card_gap
-	if step <= 0.0:
-		return 0
-	return posmod(int(round(s / step)), _pick_cards.size())
+	return _net._pick_index_at_scroll(s)
 
 
 ## 轮盘当前停在正中的那一张。读**吸附目标**而不是动画中途位置 ——
 ## 否则一次跨三张的滑行会把沿途每一张都"待选"一遍。
 func _pick_focus_index() -> int:
-	if _pick_cards.is_empty():
-		return -1
-	return _pick_index_at_scroll(_pick_scroll_target)
+	return _net._pick_focus_index()
 
 
 ## 值 → 卡片下标（找不到 = -1）。`_open_pick_ui()` 用它把轮盘停在预填那张上。
 func _pick_index_for_value(v: int) -> int:
-	for i in _pick_cards.size():
-		if str(_pick_cards[i]["kind"]) == "board" and int(_pick_cards[i]["value"]) == v:
-			return i
-	return -1
+	return _net._pick_index_for_value(v)
 
 
 ## 点选盘界面。**唯一**的点击分派点（`_input()` 只在"这一下确实是点击、不是拖栏"时调它）。
 func _pick_click(p: Vector2) -> void:
-	if _pick_draw_phase != 0:
-		return                      # 抽签动画期间不接受选择（结果已经定了）
-	if _pick_confirm.has_area() and _pick_confirm.has_point(p):
-		_on_local_pick_next()
-		return
-	# 人机：中上部两个槽是**执色卡**（左黑右白）—— 点一下就是"我要执这个色"。
-	# ★ 命中读的是 `_pick_slots`（与绘制**同一份**几何），别另算一遍矩形。
-	if game_mode == VS_AI:
-		for si in _pick_slots.size():
-			if (_pick_slots[si] as Rect2).has_point(p):
-				_set_ai_pick_color(Stone.BLACK if si == 0 else Stone.WHITE)
-				return
-	if _pick_prev.has_area() and _pick_prev.has_point(p):
-		_pick_step(-1)
-		return
-	if _pick_next.has_area() and _pick_next.has_point(p):
-		_pick_step(1)
-		return
-	var i: int = _pick_card_at(p)
-	if i < 0:
-		return
-	_pick_select_index(i)
+	_net._pick_click(p)
 
 
 ## 左右切换一格：移动轮盘 + **就地定选**（点箭头就是"选这张"，不用再点一次卡）。
 func _pick_step(d: int) -> void:
-	if _pick_cards.is_empty() or _pick_draw_phase != 0:
-		return
-	# 循环：第 1 张往回一格 = 最后一张（`posmod` 而不是 `clampi`，后者会把轮盘钉死两头）
-	_pick_select_index(posmod(_pick_focus_index() + d, _pick_cards.size()))
+	_net._pick_step(d)
 
 
 ## 把轮盘移到第 i 张并定选。点卡片 / 点箭头 / 滚到底松手 三条通路都到这里。
 func _pick_select_index(i: int) -> void:
-	if i < 0 or i >= _pick_cards.size():
-		return
-	_pick_scroll_target = _pick_scroll_for_index(i)
-	_pick_commit_index(i)
+	_net._pick_select_index(i)
 
 
 ## 定选第 i 张（握手到**唯一**的选盘记录上：联机发网络动作、本地写 `_local_pick`）。
 func _pick_commit_index(i: int) -> void:
-	if i < 0 or i >= _pick_cards.size():
-		return
-	var c: Dictionary = _pick_cards[i]
-	if str(c["kind"]) == "random":
-		# 「随机」：联机 = 让房主代抽（哨兵）；本地 = 当场替这一轮掷一个选项。
-		if game_mode == ONLINE:
-			_on_board_pick_pressed(NET_PICK_RANDOM)
-		else:
-			_on_local_pick_pressed(_roll_local_pick())
-		return
-	if game_mode == ONLINE:
-		_on_board_pick_pressed(int(c["board"]))
-	else:
-		_on_local_pick_pressed(int(c["value"]))
+	_net._pick_commit_index(i)
 
 
 ## 松手吸附：滚到哪张就停到正中，并（本地/人机）把它当作这一轮的选择。
 ## ★ 联机**不许**在这里写选盘：拖一次栏会沿途发出十几个 `board_pick`，房主那边收到的
 ##   最后一帧才是结果 —— 参与方挑盘挑成一场网络风暴。联机只能点。
 func _pick_snap() -> void:
-	if _pick_cards.is_empty() or _pick_draw_phase != 0:
-		return
-	var i: int = _pick_index_at_scroll(_pick_scroll)
-	_pick_scroll_target = _pick_scroll_for_index(i)
-	if game_mode != ONLINE:
-		_pick_commit_index(i)
+	_net._pick_snap()
 
 
 ## 悬停（只改一个整数 + 一次重绘）。拖栏期间不许亮卡 —— 那一下是滚，不是选。
 func _pick_motion(p: Vector2) -> void:
-	var i: int = -1 if _pick_dragging else _pick_card_at(p)
-	if i != _pick_hover:
-		_pick_hover = i
-		queue_redraw()
+	_net._pick_motion(p)
 
 
 ## 横向滚动的**唯一**写点（拖拽走它；越界在这里夹住，不让调用方各自夹一遍）。
 ## ★ 拖拽期间吸附目标跟着手走（`_pick_dragging` 时 `_tick_pick_glide()` 不动），
 ##   所以这里是"目标 = 当前值"，松手后由 `_pick_snap()` 重新定目标。
 func _pick_scroll_by(dx: float) -> void:
-	if _pick_cards.is_empty():
-		return
-	# 循环轮盘没有"到头"：位置不加限，`_pick_layout()` 每帧把整圈减掉（数值不会长大）。
-	_pick_scroll += dx
-	_pick_scroll_target = _pick_scroll
-	queue_redraw()
+	_net._pick_scroll_by(dx)
 
 
 ## 盘型 → 缩略图路径。图是**预生成**的真实渲染（`art/thumb/*.png`，用 `--thumbout=` 从
 ## 真实棋盘截出来再裁圆），不再手绘示意 —— 手绘在几十像素里只能画出"差不多"的图案，
 ## 而玩家要认的是"这张盘的形状"。
 func _pick_thumb_path(bid: int) -> String:
-	match bid:
-		GameConfig.BOARD_CUBE: return "res://game/art/thumb/cube.png"
-		GameConfig.BOARD_KITE: return "res://game/art/thumb/kite.png"
-		GameConfig.BOARD_SNOWFLAKE: return "res://game/art/thumb/snow.png"
-		GameConfig.BOARD_HEPTA: return "res://game/art/thumb/hepta.png"
-		GameConfig.BOARD_NONA: return "res://game/art/thumb/nona.png"
-		_: return "res://game/art/thumb/penrose.png"
+	return _net._pick_thumb_path(bid)
 
 
 ## 缩略图纹理（懒加载 + 缓存；5 张一共几百 KB，加载完就一直留着）。
 ## ★ 缺失时返回 null 并**喊一声** —— 调用方画占位，不许静默画成空白卡（那样只是"图挂了"）。
 func _pick_thumb_tex(bid: int) -> Texture2D:
-	if _pick_thumb_cache.has(bid):
-		return _pick_thumb_cache[bid]
-	var path: String = _pick_thumb_path(bid)
-	if not ResourceLoader.exists(path):
-		push_warning("[pick] 缩略图缺失：%s（棋盘缩略图由 --thumbout= 预生成，见 art/thumb/）" % path)
-		_pick_thumb_cache[bid] = null
-		return null
-	var tex: Texture2D = load(path)
-	_pick_thumb_cache[bid] = tex
-	return tex
+	return _net._pick_thumb_tex(bid)
 
 
 ## 没有缩略图时的占位（一个淡圆环 + 中心点）：**不画任何"假盘"** ——
 ## 画个近似图案比空着更糟，玩家会以为那就是这张盘的样子。
 func _draw_pick_thumb_placeholder(r: Rect2, ink: Color) -> void:
-	var col := Color(ink.r, ink.g, ink.b, 0.16)
-	var side: float = minf(r.size.x, r.size.y)
-	draw_arc(r.get_center(), side * 0.34, 0.0, TAU, 32, col, 2.0, true)
-	draw_circle(r.get_center(), 3.0, col)
+	_net._draw_pick_thumb_placeholder(r, ink)
 
 
 ## 一个座位槽（中上部）：谁 + 他选了哪张（缩略图 + 盘名）。
 ## ★ 当前轮到的那个槽用 accent 描边 —— 这是"谁该点"的唯一提示，不许再叠文字提示。
 func _draw_pick_slot(i: int, ink: Color, accent: Color, page: Color) -> void:
-	if i < 0 or i >= _pick_slots.size():
-		return
-	# ★ 人机：这两块不是"谁选了哪张盘"，而是**执黑 / 执白**（见 `_draw_pick_color_slot()`）。
-	if game_mode == VS_AI:
-		_draw_pick_color_slot(i, ink, accent, page)
-		return
-	var r: Rect2 = _pick_slots[i]
-	var seat: int = Stone.BLACK if i == 0 else Stone.WHITE
-	var turn_seat: int = _net_color if game_mode == ONLINE else _local_pick_turn
-	var active: bool = (seat == turn_seat) and game_mode != ONLINE
-	var bid: int = -1
-	var opt: int = -1
-	var picked: bool = false
-	if game_mode == ONLINE:
-		if _board_pick.has(seat):
-			bid = int(_board_pick[seat])
-			picked = MenuModel.board_id_valid(bid)
-	else:
-		if _local_pick.has(seat):
-			opt = int(_local_pick[seat])
-			picked = opt >= 0
-			if picked:
-				bid = int(MenuModel.board_option_at(opt)["board"])
-	var base: Color = page.lerp(GameConfig.board_color, 0.08)
-	var bg: Color = base.lightened(0.10) if page.get_luminance() < 0.35 else base.darkened(0.05)
-	var border: Color = accent if active else Color(ink.r, ink.g, ink.b, 0.12)
-	var bw: int = 2 if active else 1
-	var ink_on: Color = ink
-	# ---- 抽签动画：阶段1 两个槽轮流亮（"在两人所选之间切换"）；阶段2 定格成结果 ----
-	if _pick_draw_phase == 1:
-		var lit: int = Stone.BLACK if int(_pick_draw_t / PICK_FLIP_STEP) % 2 == 0 else Stone.WHITE
-		if seat == lit:
-			# 亮的那一侧：描边加粗 + 底色掺一点 accent。只改描边太细，放在两个大槽上读不出来。
-			bg = bg.lerp(accent, 0.16)
-			border = accent
-			bw = 3
-		else:
-			border = Color(ink.r, ink.g, ink.b, 0.10)
-			bw = 1
-	elif _pick_draw_phase == 2:
-		# ★ 结果用**棋子颜色**当底色：黑方那张就是黑底白字，白方那张是白底黑字。
-		#   这是"谁执黑谁执白"最不容易看错的说法 —— 颜色本身就是答案，不用再读一行字。
-		var final_col: int = _pick_final_color(seat)
-		if final_col != 0:
-			bg = GameConfig.stone_color_black if final_col == Stone.BLACK \
-				else GameConfig.stone_color_white
-			ink_on = GameConfig.readable_ink_on(bg)
-			border = accent if seat == int(_pick_drawn.get("color", 0)) else ink_on
-			bw = 3 if seat == int(_pick_drawn.get("color", 0)) else 1
-	draw_style_box(_pick_box(bg, border, bw, 14), r)
-	var pad: float = clampf(r.size.y * 0.13, 8.0, 18.0)
-	var th: float = maxf(r.size.y - pad * 2.0, 24.0)
-	var tr := Rect2(r.position + Vector2(pad, pad), Vector2(th, th))
-	if picked and bid >= 0:
-		var tex: Texture2D = _pick_thumb_tex(bid)
-		if tex != null:
-			draw_texture_rect(tex, tr, false)
-		else:
-			_draw_pick_thumb_placeholder(tr, ink)
-	else:
-		_draw_pick_thumb_placeholder(tr, ink)
-	var f: Font = _pick_font(false)
-	var tx: float = tr.end.x + pad
-	var tw: float = maxf(r.end.x - tx - pad, 20.0)
-	var fs_head: int = clampi(int(r.size.y * 0.15), 13, 19)
-	var fs_body: int = clampi(fs_head + 3, 15, 23)
-	var head: String = _pick_seat_name(seat)
-	var body: String = "未选"
-	if picked:
-		body = MenuModel.board_label(bid) if game_mode == ONLINE else _local_opt_label(opt)
-	draw_string(f, Vector2(tx, r.position.y + r.size.y * 0.44),
-		_ellipsize(f, head, tw, fs_head), HORIZONTAL_ALIGNMENT_LEFT, tw, fs_head,
-		accent if (active and _pick_draw_phase != 2) else Color(ink_on.r, ink_on.g, ink_on.b, 0.80))
-	draw_string(f, Vector2(tx, r.position.y + r.size.y * 0.76),
-		_ellipsize(f, body, tw, fs_body), HORIZONTAL_ALIGNMENT_LEFT, tw, fs_body,
-		ink_on if picked else Color(ink_on.r, ink_on.g, ink_on.b, 0.45))
+	_net._draw_pick_slot(i, ink, accent, page)
 
 ## 人机模式的座位槽 = **执色卡**（左＝黑，右＝白）。
 ## ★ 为什么把人机那两个槽改成选色、而不是"显示谁选了哪张盘"（2026-11-12 用户口令
@@ -25565,50 +22806,20 @@ const PICK_SLOT_BODY_ALPHA: float = 0.80
 ## ★ 为什么单独提出来：色卡的对比度是"能不能看见"的事，必须能被判据量到；
 ##   判据若自己再推一遍（`stone_color_*` 再插值）就变成"判据量的是另一套算法"（§70）。
 func _pick_color_slot_bg(col: int, mine: bool, page: Color) -> Color:
-	if mine:
-		return GameConfig.stone_color_black if col == Stone.BLACK \
-			else GameConfig.stone_color_white
-	return page
+	return _net._pick_color_slot_bg(col, mine, page)
 
 func _draw_pick_color_slot(i: int, ink: Color, accent: Color, page: Color) -> void:
-	var r: Rect2 = _pick_slots[i]
-	var col: int = Stone.BLACK if i == 0 else Stone.WHITE
-	var mine: bool = (_ai_pick_color == col)
-	var bg: Color = _pick_color_slot_bg(col, mine, page)
-	var ink_on: Color = GameConfig.readable_ink_on(bg)
-	draw_style_box(_pick_box(bg, accent if mine else Color(ink.r, ink.g, ink.b, 0.18),
-		3 if mine else 1, 14), r)
-	var f: Font = _pick_font(false)
-	var fs_head: int = clampi(int(r.size.y * 0.26), 17, 34)
-	var fs_body: int = clampi(int(r.size.y * 0.13), 12, 18)
-	var head: String = "执黑" if col == Stone.BLACK else "执白"
-	# 「谁 + 先手」：黑先手是规则本身（不是这一局的随机结果），所以它跟着**颜色**走。
-	var who: String = "你" if mine else _local_seat_name(Stone.WHITE)
-	var body: String = who + (" · 先手" if col == Stone.BLACK else "")
-	var c: Vector2 = r.get_center()
-	var hw: float = f.get_string_size(head, HORIZONTAL_ALIGNMENT_LEFT, -1, fs_head).x
-	draw_string(f, Vector2(c.x - hw * 0.5, c.y + float(fs_head) * 0.18), head,
-		HORIZONTAL_ALIGNMENT_LEFT, -1, fs_head, ink_on)
-	var bw: float = f.get_string_size(body, HORIZONTAL_ALIGNMENT_LEFT, -1, fs_body).x
-	draw_string(f, Vector2(c.x - bw * 0.5, c.y + r.size.y * 0.26), body,
-		HORIZONTAL_ALIGNMENT_LEFT, -1, fs_body,
-		Color(ink_on.r, ink_on.g, ink_on.b, PICK_SLOT_BODY_ALPHA))
+	_net._draw_pick_color_slot(i, ink, accent, page)
 
 ## 座位名：联机是「你 / 对方」（相对本端），本地/人机沿用 `_local_seat_name()`（"玩家一 / 磐石"）。
 func _pick_seat_name(seat: int) -> String:
-	if game_mode == ONLINE:
-		return "你" if seat == _net_color else "对方"
-	return _local_seat_name(seat)
+	return _net._pick_seat_name(seat)
 
 ## 提交按钮的文案：本地座位0 = 交棒；其余 = 定稿。
 ## ★ 人机：这一下是**开局**（没有换手、也没有抽签）⇒ 写「开始对局」，
 ##   写「就这张了」会让人以为后面还有一步。
 func _pick_confirm_label() -> String:
-	if game_mode == VS_AI:
-		return "开始对局"
-	if game_mode == LOCAL and _local_pick_turn == Stone.BLACK:
-		return "交给对手"
-	return "选定此盘"
+	return _net._pick_confirm_label()
 
 ## 这张卡被**哪些座位**选了（空 = 没人选）。
 ## ★ 与绘制、派发**同源**：联机读 `_board_pick`，本地读 `_local_pick` —— 不另存「当前选中」。
@@ -25616,27 +22827,10 @@ func _pick_confirm_label() -> String:
 ##   ⇒ 角标会印成「你、磐石」，读起来像"两个人都选了这张"，而那正是本地局的语义。
 ##   人机的"当前选中"由轮盘正中（放大 + 不压暗）表达，不需要角标。
 func _pick_card_seats(c: Dictionary) -> Array:
-	var out: Array = []
-	if str(c["kind"]) != "board":
-		return out
-	if game_mode == VS_AI:
-		return out
-	if game_mode == ONLINE:
-		var bid: int = int(c["board"])
-		for seat in [Stone.BLACK, Stone.WHITE]:
-			if int(_board_pick.get(int(seat), -99)) == bid:
-				out.append(int(seat))
-	else:
-		var opt: int = int(c["value"])
-		for seat in [Stone.BLACK, Stone.WHITE]:
-			if int(_local_pick.get(int(seat), -99)) == opt:
-				out.append(int(seat))
-	return out
+	return _net._pick_card_seats(c)
 
 func _pick_title_text() -> String:
-	if game_mode == VS_AI:
-		return "选择棋盘与执色"
-	return "各选一张棋盘" if game_mode == ONLINE else "选一张棋盘"
+	return _net._pick_title_text()
 
 ## 状态行（标题下第一行）。
 ## ★ 2026-11-11 第二轮：**谁选了哪张已由中上部那两个槽承担**，这一行只说"现在该做什么"——
@@ -25644,16 +22838,7 @@ func _pick_title_text() -> String:
 ## ★ 2026-11-12：人机那两个槽是**执色卡**（不是"谁选了哪张"）⇒ 这一行要把那件事说出来，
 ##   否则屏幕上会出现两块"没有任何说明的色块"。
 func _pick_sub_text() -> String:
-	if _pick_draw_phase == 1:
-		return "抽签中…"
-	if _pick_draw_phase == 2:
-		var picker: int = int(_pick_drawn.get("color", 0))
-		return "抽中%s的棋盘，%s执白" % [_pick_seat_name(picker), _pick_seat_name(picker)]
-	if game_mode == VS_AI:
-		return "选择一张棋盘；上方两块用于选择执黑或执白"
-	if game_mode == ONLINE:
-		return "双方各选一张；格数 %s" % _size_tier_label(_sized_tier)
-	return "轮到%s，滚动选择一张" % _local_seat_name(_local_pick_turn)
+	return _net._pick_sub_text()
 
 ## 座位 `seat` 定盘之后执的颜色（派生不出来 ⇒ 0）。
 ## ★ **唯一**的"谁执什么色"派生点：`_local_apply_pick()`（落地）与 `_draw_pick_slot()`（显示）
@@ -25662,266 +22847,61 @@ func _pick_sub_text() -> String:
 ##   本地在定盘前座位0 恒为黑，所以第一个参数写 `Stone.BLACK` 就是座位0 定盘前的颜色。
 ## ★ 人机：执色是**玩家指定**的（不抽签）⇒ 直接读 `_ai_pick_color`，另一个座位取反。
 func _pick_final_color(seat: int) -> int:
-	if game_mode == VS_AI:
-		return _ai_pick_color if seat == Stone.BLACK else _opposite_stone(_ai_pick_color)
-	if game_mode == LOCAL:
-		# ★★ 2026-11-24：练习侧不再抽签 ⇒ 没有"抽中谁的盘"这个提名人可读。
-		#   座位0（本机先手方）**恒执黑**，座位1 执白 —— 与 `reset_game()` 把
-		#   `current_player` 归到黑是同一个口径（否则本地局开局轮到白，而白先手是错的）。
-		return Stone.BLACK if seat == Stone.BLACK else Stone.WHITE
-	# 联机：抽中谁选的盘，谁执白（`_pick_drawn["color"]` = 提名人）。
-	var picker: int = int(_pick_drawn.get("color", 0))
-	if picker != Stone.BLACK and picker != Stone.WHITE:
-		return 0
-	var seat0: int = _net_color_after_pick(Stone.BLACK, picker)
-	return seat0 if seat == Stone.BLACK else _opposite_stone(seat0)
+	return _net._pick_final_color(seat)
 
 ## 人机：指定玩家的执色。**唯一写点**（`PLAYER_COLOR` 仍只由 `_apply_seat_colors()` 落）。
 ## ★ 只改选盘阶段的状态，不动对局状态 —— 理由见 `_ai_pick_color` 的注。
 func _set_ai_pick_color(col: int) -> void:
-	if col != Stone.BLACK and col != Stone.WHITE:
-		return
-	if _ai_pick_color == col:
-		return
-	_ai_pick_color = col
-	queue_redraw()
+	_net._set_ai_pick_color(col)
 
 ## 规则行（标题下第二行）。★ 它是「颜色怎么定」这条规则的**唯一公告点** ——
 ## 不写这句，被翻色的那一方进局后会以为 HUD 出错（2026-11-09 的老结论，原样保留）。
 func _pick_rule_text() -> String:
-	if game_mode == ONLINE and _pick_time_left <= 0.0 and not _is_net_server():
-		return "等待房主代抽…"
-	if game_mode == VS_AI:
-		# 人机不抽签（执色由玩家定）⇒ 这里**不许**再写"抽中谁的盘谁执白"，
-		#   那句话在人机里既不成立、也会让人以为自己的执色还会被翻一次。
-		return "双方同盘；%d 秒内未定则按当前这张开局" % int(PICK_SECONDS)
-	return "抽中谁的棋盘，谁执白；%d 秒内未选则随机" % int(PICK_SECONDS)
+	return _net._pick_rule_text()
 
 ## 字体取法：主题字体没就绪时退回引擎兜底（`draw_string` 拿 null 会直接报错）。
 func _pick_font(display: bool) -> Font:
-	var f: Font = UITheme.display_font() if display else UITheme.body_font()
-	return f if f != null else ThemeDB.fallback_font
+	return _net._pick_font(display)
 
 ## 圆角盒（卡片 / 胶囊共用）。每次现建：选盘阶段一帧最多十来块，代价远小于缓存失效判据。
 func _pick_box(bg: Color, border: Color, bw: int, radius: int) -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = bg
-	sb.border_color = border
-	sb.set_border_width_all(bw)
-	sb.set_corner_radius_all(radius)
-	sb.anti_aliasing = true
-	return sb
+	return _net._pick_box(bg, border, bw, radius)
 
 ## 一块面上的居中文字（角标 / 胶囊按钮用）。
 func _pick_center_text(txt: String, r: Rect2, col: Color, fs: int) -> void:
-	var f: Font = _pick_font(false)
-	var sz: Vector2 = f.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs)
-	draw_string(f, Vector2(r.position.x + (r.size.x - sz.x) * 0.5,
-		r.position.y + (r.size.y + sz.y * 0.66) * 0.5), txt,
-		HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
+	_net._pick_center_text(txt, r, col, fs)
 
 ## 居中文字 + 一圈描边（压在花哨底纹上的字用这个）。
 ## ★ 用引擎的 `draw_string_outline()`（真描边，不是"画八遍偏移"）：居中口径与
 ##   `_pick_center_text()` 逐字相同，只多一层轮廓。八遍偏移的字在 40px 以上会看出毛刺。
 func _pick_center_text_outlined(txt: String, r: Rect2, col: Color, halo: Color, fs: int,
 		px: int) -> void:
-	var f: Font = _pick_font(false)
-	var sz: Vector2 = f.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs)
-	var at := Vector2(r.position.x + (r.size.x - sz.x) * 0.5,
-		r.position.y + (r.size.y + sz.y * 0.66) * 0.5)
-	draw_string_outline(f, at, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, px, halo)
-	draw_string(f, at, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
+	_net._pick_center_text_outlined(txt, r, col, halo, fs, px)
 
 
 ## 倒计时环：底色环 + 剩余弧 + 中间秒数。弧从 12 点方向顺时针消退。
 func _draw_pick_clock(center: Vector2, accent: Color, ink: Color) -> void:
-	var radius: float = 26.0
-	var ratio: float = clampf(_pick_time_left / PICK_SECONDS, 0.0, 1.0)
-	draw_arc(center, radius, 0.0, TAU, 48, Color(ink.r, ink.g, ink.b, 0.10), 3.0, true)
-	if ratio > 0.001:
-		draw_arc(center, radius, -PI * 0.5, -PI * 0.5 + TAU * ratio, 48, accent, 4.0, true)
-	var sec: int = int(ceil(_pick_time_left))
-	var f: Font = _pick_font(false)
-	var txt: String = str(sec)
-	var sz: Vector2 = f.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 20)
-	# ★ 最后 5 秒只换**明度极性**（用 ink），不换色相 —— 换色会破坏「全部走主题色」这条要求。
-	var col: Color = accent if sec > 5 else ink
-	draw_string(f, center + Vector2(-sz.x * 0.5, sz.y * 0.34), txt,
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 20, col)
+	_net._draw_pick_clock(center, accent, ink)
 
 ## 整屏选盘画面。**只有这一处**画它（`_draw()` 第一句分流到这里）。
 ## ★ 底色与对局页同一个 `page_surface()`：选盘是这一局的第一步，不是压在对局上的另一张面。
 ## ★ 画序：底 → 标题区 → 中上部槽 → 中下部栏（带 canvas clip）→ 滚动指示 → 底部提交。
 ##   栏必须裁剪：滚动时卡片矩形会伸到栏外（那是槽区的地盘），不裁就会压着槽画上去。
 func _draw_board_pick() -> void:
-	var vs: Vector2 = get_viewport_rect().size
-	var page: Color = GameConfig.page_surface()
-	draw_rect(Rect2(Vector2.ZERO, vs), page)
-	_pick_layout()
-	var area: Rect2 = _pick_area()
-	var ink: Color = GameConfig.ink_color()
-	var accent: Color = GameConfig.accent_color()
-	var muted := Color(ink.r, ink.g, ink.b, 0.62)
-	var faint := Color(ink.r, ink.g, ink.b, 0.42)
-	var f_title: Font = _pick_font(true)
-	var f_body: Font = _pick_font(false)
-	var top: float = area.position.y
-	# 文字宽度让出右侧倒计时环那一块（环半径 26 + 边距），否则长状态行会压到环上
-	var text_w: float = maxf(area.size.x - 120.0, 120.0)
-	draw_string(f_title, Vector2(area.position.x, top + 38.0), _pick_title_text(),
-		HORIZONTAL_ALIGNMENT_LEFT, text_w, 30, accent)
-	draw_string(f_body, Vector2(area.position.x, top + 70.0), _pick_sub_text(),
-		HORIZONTAL_ALIGNMENT_LEFT, text_w, 16, muted)
-	draw_string(f_body, Vector2(area.position.x, top + 96.0), _pick_rule_text(),
-		HORIZONTAL_ALIGNMENT_LEFT, text_w, 15, faint)
-	_draw_pick_clock(Vector2(area.end.x - 34.0, top + 44.0), accent, ink)
-	# ---- 中上部：双方的选择 ----
-	for i in _pick_slots.size():
-		_draw_pick_slot(i, ink, accent, page)
-	# ---- 中下部：可滚动的棋盘栏（canvas clip 只在本段生效）----
-	var ci: RID = get_canvas_item()
-	# ★ 裁剪矩形**只夹横向**（高度给满一屏）：正中那张的柔光要能往上下溢出，
-	#   否则光晕会在栏的上下沿被切出一条硬边 —— 那比没有光晕更难看。
-	var clip_on: bool = not _pick_cards.is_empty()
-	if clip_on:
-		RenderingServer.canvas_item_set_custom_rect(ci, true,
-			Rect2(_pick_strip.position.x, 0.0, _pick_strip.size.x, vs.y))
-		RenderingServer.canvas_item_set_clip(ci, true)
-	for i in _pick_cards.size():
-		_draw_pick_card(i, ink, accent, page)
-	if clip_on:
-		RenderingServer.canvas_item_set_clip(ci, false)
-		RenderingServer.canvas_item_set_custom_rect(ci, false)
-	_draw_pick_arrows(ink, accent, page)
-	# ---- 底部：提交（联机没有这一颗 —— 选完就是选完；抽签动画期间也不画）----
-	if _pick_confirm.has_area() and _pick_draw_phase == 0:
-		var pal: Dictionary = GameConfig.button_palette(page)
-		var fill: Color = pal["fill_sel"]
-		if _pick_confirm.has_point(get_local_mouse_position()):
-			fill = fill.lightened(0.08) if fill.get_luminance() < 0.6 else fill.darkened(0.06)
-		draw_style_box(_pick_box(fill, pal["border_sel"], 1,
-			maxi(int(_pick_confirm.size.y * 0.5) - 2, 2)), _pick_confirm)
-		_pick_center_text(_pick_confirm_label(), _pick_confirm, pal["ink_sel"], 19)
+	_net._draw_board_pick()
 
 
 ## 轮盘左右两颗切换按钮。**循环 ⇒ 两颗永远都能按**（没有"到头"那一档）。
 ## ★ 箭头用多边形画，不用字体里的 ‹ ›：主题字体不一定有这个字形，而且"字宽不同 ⇒ 尖角
 ##   在两颗钮里对不齐"这种偏差只有肉眼看得出来。
 func _draw_pick_arrows(ink: Color, accent: Color, page: Color) -> void:
-	if not _pick_prev.has_area() or _pick_cards.is_empty():
-		return
-	for pair in [[_pick_prev, -1], [_pick_next, 1]]:
-		var r: Rect2 = pair[0]
-		var dir: float = float(pair[1])
-		var col: Color = accent
-		var bg: Color = page
-		bg.a = 0.94                                  # 半透：压在棋盘上也读得出是"一颗钮"
-		var edge: Color = Color(col.r, col.g, col.b, 0.55)
-		# ★ 圆角半径必须**严格小于半个边**：等于半个边时 `StyleBoxFlat` 的内缩环退化，
-		#   三角化失败 —— headless 下刷一串 error、真窗口里偶发崩溃（本工程 `_tile_relief_bevel`
-		#   同一个坑，2026-11-11 咬过一次）。所以再减 2（描边宽 + 1）。
-		var rr: int = maxi(int(r.size.y * 0.5) - 2, 2)
-		draw_style_box(_pick_box(bg, edge, 1, rr), r)
-		var c: Vector2 = r.get_center()
-		var s: float = r.size.y * 0.17
-		draw_colored_polygon(PackedVector2Array([
-			Vector2(c.x - dir * s * 0.85, c.y - s * 1.05),
-			Vector2(c.x - dir * s * 0.85, c.y + s * 1.05),
-			Vector2(c.x + dir * s, c.y)]), col)
+	_net._draw_pick_arrows(ink, accent, page)
 
 
 ## 栏里的一张卡：底板 → 真实缩略图（`art/thumb/*.png`）→ 名称行（名字 + 「谁选了它」）。
 ## ★ 选中态只改**描边与底色**，缩略图原样 —— 换图会让同一张卡在选中前后看起来像两种东西。
 func _draw_pick_card(i: int, ink: Color, accent: Color, page: Color) -> void:
-	var c: Dictionary = _pick_cards[i]
-	# ★ 用**放大后**的矩形画（与命中同一份）：正中的那张因此看起来更大、字也更大。
-	var r: Rect2 = _pick_card_rect(i)
-	if r.size.x <= 1.0:
-		return
-	var hovered: bool = (i == _pick_hover)
-	var focus: bool = (i == _pick_focus_index())
-	var seats: Array = _pick_card_seats(c)
-	var my_seat: int = _net_color if game_mode == ONLINE else _local_pick_turn
-	var picked: bool = seats.has(my_seat)
-	# 抽签动画阶段1：**亮着的那一方选中的盘**跟着亮。不这么做的话来回闪的只是两个槽的边框，
-	# 玩家看不出"在我俩挑的这两张之间抽"——而那正是这一步要公告的事。
-	var lit_here: bool = false
-	if _pick_draw_phase == 1:
-		var lit: int = Stone.BLACK if int(_pick_draw_t / PICK_FLIP_STEP) % 2 == 0 else Stone.WHITE
-		lit_here = seats.has(lit)
-	# ---- 圆形棋盘本体（**没有卡片底板**：直接就是一块盘，靠光效立起来）----
-	var disc := Rect2(r.position, Vector2(r.size.x, r.size.x))
-	var dim: float = 1.0                       # 越靠外的盘压一点透明度，正中那张自然最亮
-	if not focus:
-		dim = 0.82
-	var is_random: bool = str(c["kind"]) == "random"
-	# ① 投影：贴着盘边的一圈接地阴影。
-	#   ★ 用**边缘陡**的那张圆片纹理（`_pick_disc_tex`）而不是光斑那张：光斑那张全程衰减，
-	#     铺到盘后面会在四周散出一大片灰雾（用户口令「中间那个的阴影效果有点大了」）。
-	#     外扩只留 3%，往下探 4% —— 看着是"离纸面一毫米"，不是"悬着"。
-	_pick_soft_disc(disc, Color(0.0, 0.0, 0.0, 0.20 if focus else 0.10), 0.03,
-		disc.size.x * 0.04, true)
-	# ② 只有**抽签交替亮**那一拍才给 accent 光晕（短暂的一闪）。
-	#   ★ 平视状态（正中/悬停）**不给** accent 光晕 —— 浅色主题上 accent 是深棕，围一圈
-	#     会在盘的四周压出一圈灰，读起来像"凹进去的坑"，而不是"这一张在正中"。
-	#     "正中"改用**放大 + 不压暗 + 影子更深**三件事说（离观察者越近，影子越实在），
-	#     这也正好兑现「选择的棋盘不需要再用圈圈出来」。用户口令：「阴影效果有点大了」
-	#     「如果是随机显示也会很奇怪」—— 两句话指的都是这圈光。
-	if lit_here:
-		_pick_soft_disc(disc, Color(accent.r, accent.g, accent.b, 0.46), 0.09, 0.0)
-	# ③ 本体
-	if is_random:
-		# 「随机」= 一枚**边界模糊的实心圆** + 一个问号。不画任何盘面图案
-		# （画什么都会像一张假盘）。
-		# ★ 颜色取 `ink`：浅主题下墨色近黑、深主题下近白 ⇒「深色背景就用相反的」自动成立，
-		#   问号色由 `readable_ink_on()` 定，不写死黑白。
-		var disc_col: Color = Color(ink.r, ink.g, ink.b, 0.94 * dim)
-		draw_texture_rect(_pick_disc_tex(), disc, false, disc_col)
-		_pick_center_text("?", disc, GameConfig.readable_ink_on(disc_col),
-			maxi(int(disc.size.x * 0.56), 18))
-	else:
-		var tex: Texture2D = _pick_thumb_tex(int(c["board"]))
-		if tex != null:
-			draw_texture_rect(tex, disc, false, Color(1.0, 1.0, 1.0, dim))
-		elif dim > 0.95:
-			_draw_pick_thumb_placeholder(disc, ink)
-		# ④ 「XX随机」（形状随机的那几个盘）：**只叠一个问号**，不加任何圆底（用户口令）。
-		#   压在密铺图案上要读得出，靠的是**描边**而不是底衬：
-		#   白字压浅盘糊、黑字压深盘糊 ⇒ 按**盘色**挑字色，再用反色勾一圈边。
-		if bool(c["random"]):
-			var q: float = disc.size.x * 0.52
-			var qr := Rect2(disc.get_center() - Vector2(q, q) * 0.5, Vector2(q, q))
-			var qmark: Color = GameConfig.readable_ink_on(GameConfig.board_color)
-			var qhalo: Color = Color(0.0, 0.0, 0.0, 0.55) if qmark.get_luminance() > 0.5 \
-				else Color(1.0, 1.0, 1.0, 0.85)
-			_pick_center_text_outlined("?", qr, qmark, qhalo, maxi(int(q * 0.90), 16),
-				maxi(int(q * 0.045), 2))
-	# ---- 盘名（在盘的**下方**，居中）+「谁选了它」----
-	var f: Font = _pick_font(false)
-	var fs: int = clampi(int(r.size.x * 0.11), 12, 19)
-	var badge_txt: String = ""
-	if not seats.is_empty():
-		var names: PackedStringArray = PackedStringArray()
-		for s2 in seats:
-			names.append(_pick_seat_name(int(s2)))
-		badge_txt = "、".join(names)
-	var badge_fs: int = maxi(fs - 4, 10)
-	var name_y: float = r.end.y - 6.0
-	var label: String = str(c["label"])
-	var lw: float = f.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
-	var bw: float = 0.0
-	if badge_txt != "":
-		bw = f.get_string_size(badge_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, badge_fs).x + 8.0
-	# 一行装不下就只留盘名 —— 名字比"谁选的"重要，挤在一起两样都读不清
-	if lw + bw > r.size.x:
-		bw = 0.0
-	var total_w: float = lw + bw
-	var tx: float = r.get_center().x - total_w * 0.5
-	draw_string(f, Vector2(tx, name_y), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs,
-		ink if focus or picked else Color(ink.r, ink.g, ink.b, 0.72))
-	if bw > 0.0:
-		draw_string(f, Vector2(tx + lw + 8.0, name_y), badge_txt, HORIZONTAL_ALIGNMENT_LEFT,
-			-1, badge_fs, accent)
+	_net._draw_pick_card(i, ink, accent, page)
 
 
 ## 一团柔和光斑（投影 / 光晕共用）：把一张径向渐变纹理按 `col` 调色后画出。
@@ -25929,55 +22909,21 @@ func _draw_pick_card(i: int, ink: Color, accent: Color, page: Color) -> void:
 ## ★ 为什么不用叠同心圆：叠出来的边缘是一圈圈"等高线"，放大到 200px 直径就看得见台阶。
 func _pick_soft_disc(r0: Rect2, col: Color, spread: float, dy: float,
 		edge_steep: bool = false) -> void:
-	var tex: Texture2D = _pick_disc_tex() if edge_steep else _pick_glow_tex()
-	if tex == null or r0.size.x <= 2.0:
-		return
-	var d: float = r0.size.x * (1.0 + spread * 2.0)
-	var box := Rect2(r0.get_center() - Vector2(d, d) * 0.5 + Vector2(0.0, dy), Vector2(d, d))
-	draw_texture_rect(tex, box, false, col)
+	_net._pick_soft_disc(r0, col, spread, dy, edge_steep)
 
 
 ## 径向渐变纹理（白 → 透明的柔光斑），懒建一次就缓存。
 ## ★ 中间那一段停靠点是必须的：只有"实→透"两个停靠点，衰减是线性的，
 ##   放大后像一块**圆盘**而不是光；加一个 0.45 处的低透明度停靠点才像散开的光。
 func _pick_glow_tex() -> Texture2D:
-	if _pick_glow_cache != null:
-		return _pick_glow_cache
-	var g := Gradient.new()
-	g.set_color(0, Color(1, 1, 1, 1.0))
-	g.set_color(1, Color(1, 1, 1, 0.0))
-	g.add_point(0.45, Color(1, 1, 1, 0.34))
-	var t := GradientTexture2D.new()
-	t.gradient = g
-	t.fill = GradientTexture2D.FILL_RADIAL
-	t.fill_from = Vector2(0.5, 0.5)
-	t.fill_to = Vector2(0.5, 0.0)          # 半径 = 半个纹理 ⇒ 边缘正好散尽
-	t.width = 96
-	t.height = 96
-	_pick_glow_cache = t
-	return t
+	return _net._pick_glow_tex()
 
 
 ## 边缘**模糊的实心圆**（「随机」那一片、以及"带随机的盘"上问号的底衬）。
 ## 与 `_pick_glow_tex()` 的区别只在衰减曲线：这张在 0.62 之前**完全不透明**，最后 38% 才散尽
 ## ⇒ 看着像一枚边界虚化的圆片；那张是全程衰减 ⇒ 看着像一团雾。
 func _pick_disc_tex() -> Texture2D:
-	if _pick_disc_cache != null:
-		return _pick_disc_cache
-	var g := Gradient.new()
-	g.set_color(0, Color(1, 1, 1, 1.0))
-	g.set_color(1, Color(1, 1, 1, 0.0))          # ★ 先设两端再插点（`set_color` 按**下标**取，不是按偏移）
-	g.add_point(0.86, Color(1, 1, 1, 1.0))        # ★ 过渡带宽 14%：再宽就不是"边界模糊"而是"一团雾"
-	g.add_point(0.95, Color(1, 1, 1, 0.45))
-	var t := GradientTexture2D.new()
-	t.gradient = g
-	t.fill = GradientTexture2D.FILL_RADIAL
-	t.fill_from = Vector2(0.5, 0.5)
-	t.fill_to = Vector2(0.5, 0.0)
-	t.width = 96
-	t.height = 96
-	_pick_disc_cache = t
-	return t
+	return _net._pick_disc_tex()
 
 
 ## ====== 本地 / 人机：各选一张 → 抽签定盘定色 ======
