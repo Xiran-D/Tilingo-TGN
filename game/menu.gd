@@ -3991,14 +3991,21 @@ func _build_settings_ui() -> void:
 	var panel_bottom: float = _footer_band().position.y - FOOT_GAP
 	# 左右分栏：左＝放大的主题预览，右＝设置内容。
 	# 两栏宽度都随屏幕自适应并设上限——此前单列上限 1150 在宽屏下拉得过长，很不美观。
+	# 左右留白随屏宽收窄；整组（导航 + 内容列）水平居中，不再贴左留右侧一大片空白。
+	var pad_x: float = 32.0 if vw >= 980.0 else 16.0
+	# 内容列宽随屏幕自适应：窄屏至少 520，宽屏上限 680（再宽行内控件就被拉得过长）。
+	var content_w: float = clampf(vw * 0.50, 520.0, 680.0)
+	# 多留 20：纵向滚动条出现时占右侧一条，内容列本身仍保持 content_w 不被压窄。
+	var scroll_w: float = content_w + 20.0
 	var outer := HBoxContainer.new()
 	outer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	outer.alignment = BoxContainer.ALIGNMENT_CENTER
 	# 标题区高 TOP_MARGIN(132)：内容必须从其下方开始（原先 96 会压在「设置」标题上）
 	outer.offset_top = TOP_MARGIN + 12.0
 	# `offset_bottom` 是**相对父节点下沿**的距离 ⇒ 取负的"面板下沿到底栏带上沿的差"
 	outer.offset_bottom = -(size.y - panel_bottom)
-	outer.offset_left = 32.0
-	outer.offset_right = -32.0
+	outer.offset_left = pad_x
+	outer.offset_right = -pad_x
 	outer.add_theme_constant_override("separation", 24)
 	outer.mouse_filter = Control.MOUSE_FILTER_STOP   # 拦截点击，避免穿透到菜单瓷砖逻辑
 	add_child(outer)
@@ -4021,7 +4028,8 @@ func _build_settings_ui() -> void:
 
 	# —— 右栏：设置内容（内容较多，用滚动容器包裹，小屏也能完整操作）——
 	var sc := ScrollContainer.new()
-	sc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	sc.custom_minimum_size = Vector2(scroll_w, 0.0)
 	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	sc.mouse_filter = Control.MOUSE_FILTER_STOP   # 拦截点击，避免穿透到菜单瓷砖逻辑
 	outer.add_child(sc)
@@ -4031,8 +4039,7 @@ func _build_settings_ui() -> void:
 	var center := CenterContainer.new()
 	sc.add_child(center)
 	var root := VBoxContainer.new()
-	# 内容列宽随屏幕自适应：窄屏至少 520，上限 720（再宽行内控件就被拉得过长）
-	root.custom_minimum_size = Vector2(clampf(vw * 0.38, 520.0, 720.0), 0.0)
+	root.custom_minimum_size = Vector2(content_w, 0.0)
 	root.add_theme_constant_override("separation", 14)
 	center.add_child(root)
 
@@ -4072,7 +4079,7 @@ func _build_settings_ui() -> void:
 	(r_sfx[3] as HBoxContainer).add_child(sfx_val)
 	root.add_child(r_sfx[0])
 	# 静音
-	var r_mute := _ui_setting_row("静音")
+	var r_mute := _ui_setting_row("静音", "", 0.0)
 	var mute_cb := StoneToggle.new()
 	_style_setting_toggle(mute_cb)
 	mute_cb.button_pressed = Music.muted
@@ -4080,7 +4087,7 @@ func _build_settings_ui() -> void:
 	(r_mute[2] as HBoxContainer).add_child(mute_cb)
 	root.add_child(r_mute[0])
 	# 自动播放 BGM
-	var r_auto := _ui_setting_row("自动播放音乐")
+	var r_auto := _ui_setting_row("自动播放音乐", "", 0.0)
 	var auto_cb := StoneToggle.new()
 	_style_setting_toggle(auto_cb)
 	auto_cb.button_pressed = Music.autoplay_bgm
@@ -4093,14 +4100,17 @@ func _build_settings_ui() -> void:
 	#   ⇒ 留着它等于给玩家一个永远用不到的麦克风设置（还会泄漏"这游戏本该能联机"的暗示）。
 	#   组本身不建，`_tick_mic_debug` 里的 `_mic_dev_pick` / `_mic_out_pick` 为空即自然空转。
 	if not GameConfig.lite:
+		root.add_child(_ui_v_gap(8.0))
 		var mic_box := _build_mic_group()
 		root.add_child(mic_box)
 		secs.append(["语音", mic_box])
+	root.add_child(_ui_v_gap(8.0))
 	var disp_box := _build_display_group()
 	root.add_child(disp_box)
 	secs.append(["显示", disp_box])
 
 	# —— 外观（背景色 / 瓷砖色，实时预览并持久化）——
+	root.add_child(_ui_v_gap(8.0))
 	secs.append(["外观", _build_appearance_group(root)])
 	# 右栏建完 ⇒ 左栏导航现在有锚可指
 	_build_settings_nav(secs)
@@ -4115,7 +4125,7 @@ func _build_settings_ui() -> void:
 	# —— 返回 ——
 	# ★★ 2026-11-11：也走行网格（标签为空）⇒ 按钮左沿与上面所有控件**同一条基线**。
 	#   直接 `root.add_child(back)` 会让它顶到内容列最左边，在一排缩进过的行下面格外扎眼。
-	var r_back := _ui_setting_row("")
+	var r_back := _ui_setting_row("", "", 0.0)
 	var back := Button.new()
 	back.text = "返回主菜单"
 	back.custom_minimum_size = Vector2(200.0, SET_ROW_H)
@@ -4890,7 +4900,7 @@ func _build_display_group() -> VBoxContainer:
 	#   压在两行控件中间，把「显示」这一节拉得又高又碎；而那句话是**补充知识**、
 	#   不是操作必需（三个按钮的名字已经说清选什么）。⇒ 屏幕上不出现，鼠标停「屏幕模式」才给。
 	var r_mode := _ui_setting_row("屏幕模式",
-		"全屏为独占模式；无边框全屏切换桌面更流畅，多屏或旧显卡下更稳定")
+		"全屏为独占模式；无边框全屏切换桌面更流畅，多屏或旧显卡下更稳定", 0.0)
 	var btns: Array[Button] = []
 	var modes: Array[int] = [GameConfig.MODE_WINDOW, GameConfig.MODE_FULLSCREEN, GameConfig.MODE_BORDERLESS]
 	for m in modes:
@@ -6283,7 +6293,8 @@ func _build_appearance_group(root: VBoxContainer) -> Control:
 
 	# 恢复默认主题
 	# ★ 也进网格（标签为空）：按钮左沿与上面的主题色块行、下面的「指针」两行同一条基线。
-	var r_reset := _ui_setting_row("")
+	var r_reset := HBoxContainer.new()
+	r_reset.add_theme_constant_override("separation", 0)
 	var reset := Button.new()
 	reset.text = "恢复默认主题"
 	reset.custom_minimum_size = Vector2(200.0, SET_ROW_H)
@@ -6296,8 +6307,8 @@ func _build_appearance_group(root: VBoxContainer) -> Control:
 		GameConfig.save_appearance()
 		_apply_appearance()
 		_refresh_preset_swatches())   # 不弹提示：此前的浮层提示会压到标题上
-	(r_reset[2] as HBoxContainer).add_child(reset)
-	root.add_child(r_reset[0])
+	r_reset.add_child(reset)
+	root.add_child(r_reset)
 
 	# 纹样风格：经典 / 涡流（带预览）
 	_build_pattern_rows(root)
@@ -6306,7 +6317,7 @@ func _build_appearance_group(root: VBoxContainer) -> Control:
 	# 放在外观组末尾：它和配色同属"屏幕上看得见的观感项"，但它自成一个语义块，
 	# 所以直接排在「恢复默认主题」**之后** —— 挨着放会让人以为按钮也把指针一并恢复掉。
 	root.add_child(_ui_label("鼠标指针", 18))
-	var r_cur := _ui_setting_row("自定义指针")
+	var r_cur := _ui_setting_row("自定义指针", "", 0.0)
 	_cursor_cb = StoneToggle.new()
 	_style_setting_toggle(_cursor_cb)
 	# ★ 用 `toggled`（**带 bool 参数**）而不是 `pressed`：后者要靠"控件自己已经翻转过
@@ -6397,7 +6408,7 @@ func _refresh_preset_swatches() -> void:
 func _build_pattern_rows(root: VBoxContainer) -> void:
 	_pattern_btns.clear()
 	_pattern_labels.clear()
-	var r_pat := _ui_setting_row("纹样")
+	var r_pat := _ui_setting_row("纹样", "", 0.0)
 	var mid: HBoxContainer = r_pat[2]
 	mid.add_theme_constant_override("separation", 10)
 	for style in [GameConfig.PATTERN_CLASSIC, GameConfig.PATTERN_VORTEX,
@@ -6462,17 +6473,28 @@ func _draw_pattern_card(card: Button, style: int) -> void:
 	sb.set_border_width_all(2 if sel else 1)
 	sb.set_corner_radius_all(10)
 	card.draw_style_box(sb, r)
-	var cy: float = 30.0
-	var hh: float = 19.0
-	var hw: float = hh * 0.68
+	if r.size.x < 24.0:
+		return
 	var cx: float = r.size.x * 0.5
-	_preview_pattern_tile(card, Vector2(cx - 18.0, cy), hw, hh, GameConfig.stone_color_black, style)
-	_preview_pattern_tile(card, Vector2(cx + 18.0, cy), hw, hh, GameConfig.stone_color_white, style)
+	# 预览尺寸按卡宽自适应：卡片窄时一并缩小，不能顶出圆角底左右两边。
+	var gap: float = maxf(6.0, r.size.x * 0.10)
+	var avail: float = maxf(r.size.x - 16.0, 24.0)
+	var hw: float = minf(19.0 * 0.68, maxf((avail - gap) * 0.25, 4.5))
+	var hh: float = hw / 0.68
+	var off: float = hw + gap * 0.5
+	var cy: float = 28.0
+	# 圆棋子半径同样受卡宽约束（旧口径 0.78*hh 在窄卡里会顶出边）
+	var round_r: float = minf(hh * 0.94, maxf(avail * 0.5 - off, 4.0))
+	_preview_pattern_tile(card, Vector2(cx - off, cy), hw, hh,
+			GameConfig.stone_color_black, style, round_r)
+	_preview_pattern_tile(card, Vector2(cx + off, cy), hw, hh,
+			GameConfig.stone_color_white, style, round_r)
 
 ## 预览小砖：底色 + 经典暗环亮心 / 涡流嵌套旋转线 / 圆棋子 / 无纹样纯色（与对局同一套参数，等比缩小）。
-func _preview_pattern_tile(ci: CanvasItem, center: Vector2, hw: float, hh: float, col: Color, style: int) -> void:
+func _preview_pattern_tile(ci: CanvasItem, center: Vector2, hw: float, hh: float, col: Color,
+		style: int, round_r: float = -1.0) -> void:
 	if style == GameConfig.PATTERN_ROUND:
-		BoardPanel.round_stone(ci, center, col, hh * 0.78)
+		BoardPanel.round_stone(ci, center, col, round_r if round_r > 0.0 else hh * 0.78)
 		return
 	var pts := PackedVector2Array([
 		center + Vector2(0.0, -hh), center + Vector2(hw, 0.0),
@@ -10177,7 +10199,7 @@ func _ui_group_label(text: String) -> Label:
 ##   定宽标签列 + 定宽尾列把"左端"和"右端"各钉成一条线，多加一行也不会重新漂。
 ## ★ `tip` 挂在**标签**上而不是整行（鼠标自然会停在名字上）—— 2026-11-11「删掉设置页里的
 ##   冗余说明」之后，说明从屏幕上消失、改由 tooltip 承载（与 2026-11-10「不出现在屏幕上即可」同一条纪律）。
-func _ui_setting_row(text: String, tip: String = "") -> Array:
+func _ui_setting_row(text: String, tip: String = "", tail_w: float = SET_TAIL_W) -> Array:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", int(SET_ROW_GAP))
 	row.custom_minimum_size = Vector2(0.0, SET_ROW_H)
@@ -10194,10 +10216,19 @@ func _ui_setting_row(text: String, tip: String = "") -> Array:
 	mid.add_theme_constant_override("separation", 8)
 	row.add_child(mid)
 	var tail := HBoxContainer.new()
-	tail.custom_minimum_size = Vector2(SET_TAIL_W, 0.0)
+	tail.custom_minimum_size = Vector2(tail_w, 0.0)
 	tail.add_theme_constant_override("separation", 6)
+	if tail_w <= 0.0:
+		tail.visible = false          # 没有值/操作的行不吃尾列，把宽度留给控件列
 	row.add_child(tail)
 	return [row, lb, mid, tail]
+
+## 小节间额外留白（跨组呼吸；只占纵向）。
+func _ui_v_gap(h: float) -> Control:
+	var c := Control.new()
+	c.custom_minimum_size = Vector2(0.0, h)
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return c
 
 ## 尾列里的数值 Label（定宽、竖直居中）。★ 定宽的意义是让**左侧的滑条右端**对齐 ——
 ## 值有宽有窄（"关" / "45%" / "96 px"）时，不定宽就会把滑条挤成不同长度。
