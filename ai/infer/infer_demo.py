@@ -19,6 +19,10 @@ import sys
 
 import numpy as np
 
+# Windows CI 里 stdout 是管道，默认 cp1252，打印中文会 UnicodeEncodeError
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 AI_DIR = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(AI_DIR, "training"))
